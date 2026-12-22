@@ -1862,7 +1862,7 @@ async function testBranchEvict(): Promise<void> {
       assert(badRead.includes('32-bit unsigned integer'), `read: invalid handle refused (${badRead})`);
     }
     const keeper = Branch.create(ctx, 0, { temperature: 0 });
-    await keeper.prefill(await ctx.tokenize(" x", false));
+    await keeper.prefill([1]);
     root.pruneSync();
     assert(ctx._storeKvPressure().cellsUsed === 1, 'evict: release subtracts the evicted cell exactly');
     keeper.pruneSync();
@@ -3017,7 +3017,7 @@ async function testMultimodal(): Promise<void> {
       mediaCells = media.p1 - media.p0;
     }
     assert(mediaCells > 0, `ledger: media cells ${mediaCells} positive`);
-    await typedBranch.prefill(await ctx.tokenize(' .', false));
+    await typedBranch.prefill([1]);
     const cellsBeforeEvict: number = mm._storeKvPressure().cellsUsed;
     mm._branchEvict(typedBranch.handle, media.p0, media.p1);
     const cellsAfterEvict: number = mm._storeKvPressure().cellsUsed;
