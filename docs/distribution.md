@@ -270,7 +270,7 @@ git submodule update --remote  # Pull latest
 GitHub Actions builds all 13 platform packages on release:
 
 **Native runners:**
-- macOS: `macos-14` (arm64), `macos-15-intel` (x64)
+- macOS: `macos-15` (arm64), `macos-15-intel` (x64)
 - Linux x64: `ubuntu-22.04`
 - Linux ARM64: `ubuntu-22.04-arm` (native, no emulation)
 - Windows: `windows-2022`
