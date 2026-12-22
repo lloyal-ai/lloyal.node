@@ -2915,7 +2915,7 @@ async function testMultimodal(): Promise<void> {
     typeV: 'q4_0',
     nThreads: 4,
   } as never);
-  const mm = ctx as unknown as {
+  const mm = ctx as unknown as NativeBranchSurface & {
     _storePrefillMultimodal(
       handles: number[], seps: number[][], prompts: string[], bitmaps: Buffer[][],
     ): Promise<Array<{
@@ -2982,7 +2982,6 @@ async function testMultimodal(): Promise<void> {
     const [typedRes] = await mm._storePrefillMultimodal([typedBranch.handle], [[]], [userPrompt], [[typed]]);
     assert(typedRes.error === undefined && typedRes.tokensDecoded === tokensDecoded,
       `typed image prefills as the bare buffer does (${typedRes.tokensDecoded} == ${tokensDecoded}${typedRes.error ? ': ' + typedRes.error : ''})`);
-    await typedBranch.prune();
     if (vl.mrope) {
       assert(positionAdvance < tokensDecoded,
         `M-RoPE decouple: positionAdvance (${positionAdvance}) < tokensDecoded (${tokensDecoded})`);
@@ -2994,6 +2993,41 @@ async function testMultimodal(): Promise<void> {
     // models) exercised decode::embd's sub-chunk loop; reaching here with a
     // coherent KV is the observable (a broken view/pos repack would throw or
     // corrupt the grounded answer below).
+
+    // The media ledger record maps the image's cells back to its positions:
+    // M-RoPE carries explicit runs at the base position; plain positions use
+    // one cell per position and leave runs empty. Evicting that exact span on
+    // the typed branch must charge exactly the recorded media cells.
+    const typedLedger = mm._branchLedger(typedBranch.handle);
+    const mediaRecords = typedLedger.filter((r) => r.kind === 'media');
+    assert(mediaRecords.length === 1, `ledger: one media record for one image (got ${mediaRecords.length})`);
+    const media = mediaRecords[0];
+    assert(media.p1 > media.p0, `ledger: media span ${media.p0}..${media.p1}`);
+    let mediaCells = 0;
+    if (vl.mrope) {
+      assert(media.runs.length > 0, 'ledger: M-RoPE media carries position runs');
+      for (const run of media.runs) {
+        assert(run.position >= media.p0 && run.position < media.p1,
+          `ledger: run position ${run.position} inside ${media.p0}..${media.p1}`);
+        assert(run.cells > 0, `ledger: run cells ${run.cells} positive`);
+        mediaCells += run.cells;
+      }
+    } else {
+      assert(media.runs.length === 0, 'ledger: plain-position media leaves runs empty');
+      mediaCells = media.p1 - media.p0;
+    }
+    assert(mediaCells > 0, `ledger: media cells ${mediaCells} positive`);
+    await typedBranch.prefill(await ctx.tokenize(' .', false));
+    const cellsBeforeEvict: number = mm._storeKvPressure().cellsUsed;
+    mm._branchEvict(typedBranch.handle, media.p0, media.p1);
+    const cellsAfterEvict: number = mm._storeKvPressure().cellsUsed;
+    assert(cellsBeforeEvict - cellsAfterEvict === mediaCells,
+      `ledger: evicting ${media.p0}..${media.p1} charges media cells ${mediaCells} (${cellsBeforeEvict - cellsAfterEvict})`);
+    const evictedLedger = mm._branchLedger(typedBranch.handle);
+    assert(evictedLedger.some((r) => r.kind === 'evicted' && r.p0 === media.p0 && r.p1 === media.p1),
+      'ledger: eviction records the media span');
+    await typedBranch.prune();
+    assert(mm._storeKvPressure().cellsUsed === cells1, 'ledger: evict probe release leaves the image branch intact');
 
     // Grounded answer on the image
     const gen: number[] = [];
