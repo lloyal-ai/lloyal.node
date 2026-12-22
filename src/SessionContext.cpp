@@ -1168,6 +1168,9 @@ Napi::Object SessionContext::Init(Napi::Env env, Napi::Object exports) {
     InstanceMethod("_branchPrune", &SessionContext::held<&SessionContext::_branchPrune>),
     InstanceMethod("_branchPruneSubtree", &SessionContext::held<&SessionContext::_branchPruneSubtree>),
     InstanceMethod("_branchFastForward", &SessionContext::held<&SessionContext::_branchFastForward>),
+    InstanceMethod("_branchEvict", &SessionContext::held<&SessionContext::_branchEvict>),
+    InstanceMethod("_branchRevision", &SessionContext::held<&SessionContext::_branchRevision>),
+    InstanceMethod("_branchLedger", &SessionContext::held<&SessionContext::_branchLedger>),
     InstanceMethod("_branchParent", &SessionContext::held<&SessionContext::_branchParent>),
     InstanceMethod("_branchForkHead", &SessionContext::held<&SessionContext::_branchForkHead>),
     InstanceMethod("_branchChildren", &SessionContext::held<&SessionContext::_branchChildren>),
@@ -3250,6 +3253,69 @@ Napi::Value SessionContext::_branchFastForward(const Napi::CallbackInfo& info) {
   }
 
   return env.Undefined();
+}
+
+Napi::Value SessionContext::_branchEvict(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  ensureNotDisposed();
+
+  if (info.Length() < 3 || !info[0].IsNumber() || !info[1].IsNumber() || !info[2].IsNumber()) {
+    throw Napi::Error::New(env, "_branchEvict requires (handle, p0, p1)");
+  }
+
+  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto p0 = static_cast<llama_pos>(info[1].As<Napi::Number>().Int32Value());
+  auto p1 = static_cast<llama_pos>(info[2].As<Napi::Number>().Int32Value());
+  try {
+    _branchStore.evict(handle, p0, p1);
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(env, std::string("_branchEvict: ") + e.what());
+  }
+
+  return env.Undefined();
+}
+
+Napi::Value SessionContext::_branchRevision(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  ensureNotDisposed();
+
+  if (info.Length() < 1 || !info[0].IsNumber()) {
+    throw Napi::Error::New(env, "_branchRevision requires (handle)");
+  }
+
+  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  return Napi::Number::New(env, static_cast<double>(_branchStore.revision(handle)));
+}
+
+Napi::Value SessionContext::_branchLedger(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  ensureNotDisposed();
+
+  if (info.Length() < 1 || !info[0].IsNumber()) {
+    throw Napi::Error::New(env, "_branchLedger requires (handle)");
+  }
+
+  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  const auto records = _branchStore.ledger(handle);
+  Napi::Array result = Napi::Array::New(env, records.size());
+  for (size_t i = 0; i < records.size(); ++i) {
+    const auto& rec = records[i];
+    Napi::Object obj = Napi::Object::New(env);
+    obj.Set("kind", Napi::String::New(env,
+        rec.kind == lloyal::branch::LedgerRecord::Kind::Media ? "media" : "evicted"));
+    obj.Set("p0", Napi::Number::New(env, static_cast<double>(rec.p0)));
+    obj.Set("p1", Napi::Number::New(env, static_cast<double>(rec.p1)));
+    Napi::Array runs = Napi::Array::New(env, rec.runs.size());
+    for (size_t j = 0; j < rec.runs.size(); ++j) {
+      Napi::Object run = Napi::Object::New(env);
+      run.Set("position", Napi::Number::New(env, static_cast<double>(rec.runs[j].position)));
+      run.Set("cells", Napi::Number::New(env, static_cast<double>(rec.runs[j].cells)));
+      runs.Set(static_cast<uint32_t>(j), run);
+    }
+    obj.Set("runs", runs);
+    result.Set(static_cast<uint32_t>(i), obj);
+  }
+  return result;
 }
 
 Napi::Value SessionContext::_branchPruneSubtree(const Napi::CallbackInfo& info) {

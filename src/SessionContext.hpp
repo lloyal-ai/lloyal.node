@@ -322,6 +322,9 @@ private:
   Napi::Value _branchPrune(const Napi::CallbackInfo& info);
   Napi::Value _branchPruneSubtree(const Napi::CallbackInfo& info);
   Napi::Value _branchFastForward(const Napi::CallbackInfo& info);
+  Napi::Value _branchEvict(const Napi::CallbackInfo& info);
+  Napi::Value _branchRevision(const Napi::CallbackInfo& info);
+  Napi::Value _branchLedger(const Napi::CallbackInfo& info);
   Napi::Value _branchParent(const Napi::CallbackInfo& info);
   Napi::Value _branchForkHead(const Napi::CallbackInfo& info);
   Napi::Value _branchChildren(const Napi::CallbackInfo& info);

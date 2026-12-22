@@ -1317,7 +1317,13 @@ async function testFormatEdgeCases(ctx: SessionContext): Promise<void> {
 // ═══════════════════════════════════════════════════════════════════════════
 
 /** The native fast-forward, which the installed SDK version does not declare yet. */
-type FastForwardSurface = { _branchFastForward(parent: number, child: number): void; _branchChildren(handle: number): number[] };
+type FastForwardSurface = {
+  _branchFastForward(parent: number, child: number): void;
+  _branchChildren(handle: number): number[];
+  _branchEvict(handle: number, p0: number, p1: number): void;
+  _branchRevision(handle: number): number;
+  _branchLedger(handle: number): Array<{ kind: 'media' | 'evicted'; p0: number; p1: number; runs: Array<{ position: number; cells: number }> }>;
+};
 
 async function testFastForward(): Promise<void> {
   console.log('\n--- Fast-forward ---');
@@ -1789,6 +1795,51 @@ async function testCommitRollback(): Promise<void> {
 // A commit the decode refused with every branch intact (rc 1) restored the
 // branch, so it is no change: a fork taken before it still fast-forwards. The
 // same holds for a commit refused before any accept.
+async function testBranchEvict(): Promise<void> {
+  console.log('\n--- Branch evict / ledger / revision ---');
+  const ctx: SessionContext = await addon.createContext({
+    modelPath: MODEL_PATH,
+    nCtx: 2048,
+    nBatch: 128,
+    nThreads: 4,
+    nSeqMax: 4,
+  });
+  const native = ctx as unknown as FastForwardSurface;
+  try {
+    const root = Branch.create(ctx, 0, { temperature: 0 });
+    await root.prefill(await ctx.tokenize("The capital of France is"));
+    const child = await root.fork();
+    await child.prefill(await ctx.tokenize(" Paris. The capital of Germany is", false));
+    native._branchFastForward(root.handle, child.handle);
+
+    const before = ctx._storeKvPressure().cellsUsed;
+    const revBefore = native._branchRevision(root.handle);
+    assert(native._branchLedger(root.handle).length === 0, 'evict: fresh text branch has no ledger records');
+    native._branchEvict(root.handle, 1, 2);
+    const pressure = ctx._storeKvPressure();
+    assert(pressure.cellsUsed === before - 1, `evict: one interior cell refunded (${before} -> ${pressure.cellsUsed})`);
+    assert(native._branchRevision(root.handle) === revBefore + 1, 'evict: revision bumped');
+    const ledger = native._branchLedger(root.handle);
+    assert(ledger.length === 1 && ledger[0].kind === 'evicted' && ledger[0].p0 === 1 && ledger[0].p1 === 2,
+      'evict: ledger records the evicted range');
+    let refused = false;
+    try {
+      native._branchEvict(root.handle, 1, root.position);
+    } catch (e) {
+      refused = (e as Error).message.includes('range reaches the tail of the sequence');
+    }
+    assert(refused, 'evict: tail range is refused');
+    const keeper = Branch.create(ctx, 0, { temperature: 0 });
+    await keeper.prefill(await ctx.tokenize(" x", false));
+    root.pruneSync();
+    assert(ctx._storeKvPressure().cellsUsed === 1, 'evict: release subtracts the evicted cell exactly');
+    keeper.pruneSync();
+    assert(ctx._storeKvPressure().cellsUsed === 0, 'evict: final release returns to zero');
+  } finally {
+    await ctx.dispose();
+  }
+}
+
 type CommitSurface = FastForwardSurface & { _storeCommit(handles: number[], tokens: number[]): Promise<void> };
 
 async function testFailedCommitIsNoChange(): Promise<void> {
@@ -3265,6 +3316,7 @@ async function main(): Promise<void> {
       // recurrent model (LLAMA_TEST_MODEL=Qwen3.5) apart from the rest of the text suite.
       await testBranchStore();
       await testFastForward();
+      await testBranchEvict();
       await testCommitRollback();
       await testFailedCommitIsNoChange();
       await testWarmMultiTurnRecall();
@@ -3298,6 +3350,7 @@ async function main(): Promise<void> {
       await testBranchPrefillAndLogits();
       await testBranchStore();
       await testFastForward();
+      await testBranchEvict();
       await testPplSanity();
       await testCommitRollback();
       await testFailedCommitIsNoChange();
