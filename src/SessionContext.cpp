@@ -3301,8 +3301,14 @@ Napi::Value SessionContext::_branchLedger(const Napi::CallbackInfo& info) {
   for (size_t i = 0; i < records.size(); ++i) {
     const auto& rec = records[i];
     Napi::Object obj = Napi::Object::New(env);
-    obj.Set("kind", Napi::String::New(env,
-        rec.kind == lloyal::branch::LedgerRecord::Kind::Media ? "media" : "evicted"));
+    const char* kind = nullptr;
+    switch (rec.kind) {
+      case lloyal::branch::LedgerRecord::Kind::Media: kind = "media"; break;
+      case lloyal::branch::LedgerRecord::Kind::Evicted: kind = "evicted"; break;
+      default:
+        throw Napi::Error::New(env, "_branchLedger: unknown ledger record kind");
+    }
+    obj.Set("kind", Napi::String::New(env, kind));
     obj.Set("p0", Napi::Number::New(env, static_cast<double>(rec.p0)));
     obj.Set("p1", Napi::Number::New(env, static_cast<double>(rec.p1)));
     Napi::Array runs = Napi::Array::New(env, rec.runs.size());

@@ -1316,8 +1316,8 @@ async function testFormatEdgeCases(ctx: SessionContext): Promise<void> {
 // wrapper surface and real-world workflows.
 // ═══════════════════════════════════════════════════════════════════════════
 
-/** The native fast-forward, which the installed SDK version does not declare yet. */
-type FastForwardSurface = {
+/** Native branch methods the installed SDK version does not declare yet. */
+type NativeBranchSurface = {
   _branchFastForward(parent: number, child: number): void;
   _branchChildren(handle: number): number[];
   _branchEvict(handle: number, p0: number, p1: number): void;
@@ -1335,7 +1335,7 @@ async function testFastForward(): Promise<void> {
     nThreads: 4,
     nSeqMax: 8
   });
-  const native = ctx as unknown as FastForwardSurface;
+  const native = ctx as unknown as NativeBranchSurface;
 
   try {
     const prompt: number[] = await ctx.tokenize("The capital of France is");
@@ -1792,9 +1792,6 @@ async function testCommitRollback(): Promise<void> {
   }
 }
 
-// A commit the decode refused with every branch intact (rc 1) restored the
-// branch, so it is no change: a fork taken before it still fast-forwards. The
-// same holds for a commit refused before any accept.
 async function testBranchEvict(): Promise<void> {
   console.log('\n--- Branch evict / ledger / revision ---');
   const ctx: SessionContext = await addon.createContext({
@@ -1804,7 +1801,7 @@ async function testBranchEvict(): Promise<void> {
     nThreads: 4,
     nSeqMax: 4,
   });
-  const native = ctx as unknown as FastForwardSurface;
+  const native = ctx as unknown as NativeBranchSurface;
   try {
     const root = Branch.create(ctx, 0, { temperature: 0 });
     await root.prefill(await ctx.tokenize("The capital of France is"));
@@ -1840,8 +1837,11 @@ async function testBranchEvict(): Promise<void> {
   }
 }
 
-type CommitSurface = FastForwardSurface & { _storeCommit(handles: number[], tokens: number[]): Promise<void> };
+type CommitSurface = NativeBranchSurface & { _storeCommit(handles: number[], tokens: number[]): Promise<void> };
 
+// A commit the decode refused with every branch intact (rc 1) restored the
+// branch, so it is no change: a fork taken before it still fast-forwards. The
+// same holds for a commit refused before any accept.
 async function testFailedCommitIsNoChange(): Promise<void> {
   console.log('\n--- A failed commit is no change ---');
 
