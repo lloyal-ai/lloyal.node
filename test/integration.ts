@@ -1872,6 +1872,107 @@ async function testBranchEvict(): Promise<void> {
   }
 }
 
+async function testClockRolling(): Promise<void> {
+  console.log('\n--- Rolling clock: pinned start, rolling Now block, reminder ---');
+  const clockModel = TEXT_MODELS.find((modelPath) => path.basename(modelPath).startsWith('Qwen3.5-4B'));
+  if (!clockModel) {
+    console.log('  [SKIP] rolling clock requires Qwen3.5-4B');
+    return;
+  }
+  const ctx: SessionContext = await addon.createContext({
+    modelPath: clockModel,
+    nCtx: 2048,
+    nBatch: 128,
+    nThreads: 4,
+    nSeqMax: 4,
+  });
+  const native = ctx as unknown as NativeBranchSurface;
+  const formatClosed = (content: string): string =>
+    ctx.formatChatSync(JSON.stringify([{ role: 'user', content }]), {
+      addGenerationPrompt: false,
+      enableThinking: false,
+    }).prompt;
+  const tokensFor = async (text: string): Promise<number[]> => ctx.tokenize(text, false);
+  const ask = async (branch: Branch, question: string): Promise<string> => {
+    const formatted = ctx.formatChatSync(JSON.stringify([{ role: 'user', content: question }]), {
+      enableThinking: false,
+    });
+    await branch.prefill(await tokensFor(formatted.prompt));
+    let answer = '';
+    for (let i = 0; i < 32; i++) {
+      const next = await branch.produce();
+      if (next.isStop) break;
+      answer += next.text;
+      await branch.commit(next.token);
+    }
+    return answer.trim();
+  };
+
+  try {
+    const root = Branch.create(ctx, 0, { temperature: 0 });
+    await root.prefill(await tokensFor(formatClosed(
+      'Session start: 10:00. Remind me in 5 minutes to heat up my coffee.',
+    )));
+    const prefixEnd = root.position;
+    // The control forks before the rolling blocks, so it can retain an older
+    // Now block that the tested branch evicts.
+    const control = await root.fork();
+    await root.prefill(await tokensFor(formatClosed('Now: 10:03.')));
+    await control.prefill(await tokensFor(formatClosed('Now: 10:03.')));
+    const firstNowEnd = root.position;
+
+    const early = await root.fork();
+    let earlyAnswer: string;
+    try {
+      earlyAnswer = await ask(early, 'How many minutes have passed since the session start? Answer with a number only.');
+    } finally {
+      early.pruneSync();
+    }
+    assert(Number(earlyAnswer.match(/\d+/)?.[0]) === 3,
+      `clock: at 10:03 three minutes have elapsed (got ${JSON.stringify(earlyAnswer)})`);
+
+    await root.prefill(await tokensFor(formatClosed('Now: 10:05.')));
+    await control.prefill(await tokensFor(formatClosed('Now: 10:05.')));
+    native._branchEvict(root.handle, prefixEnd, firstNowEnd);
+
+    const timesQuestion = 'What times appear in the Now notes? Answer with times only.';
+    const due = await root.fork();
+    let dueAnswer: string;
+    try {
+      dueAnswer = await ask(due, timesQuestion);
+    } finally {
+      due.pruneSync();
+    }
+    assert(/10:05/.test(dueAnswer) && !/10:03/.test(dueAnswer),
+      `clock: the evicted 10:03 Now block no longer appears (got ${JSON.stringify(dueAnswer)})`);
+
+    const retained = await control.fork();
+    let retainedAnswer: string;
+    try {
+      retainedAnswer = await ask(retained, timesQuestion);
+    } finally {
+      retained.pruneSync();
+    }
+    assert(/10:03/.test(retainedAnswer) && /10:05/.test(retainedAnswer),
+      `clock: the control still sees both Now blocks (got ${JSON.stringify(retainedAnswer)})`);
+
+    const reminder = await root.fork();
+    let reminderAnswer: string;
+    try {
+      reminderAnswer = await ask(reminder, 'What should you remind me about? Answer briefly.');
+    } finally {
+      reminder.pruneSync();
+    }
+    assert(/coffee/i.test(reminderAnswer),
+      `clock: the reminder survives the rolling eviction (got ${JSON.stringify(reminderAnswer)})`);
+
+    control.pruneSync();
+    root.pruneSync();
+  } finally {
+    await ctx.dispose();
+  }
+}
+
 type CommitSurface = NativeBranchSurface & { _storeCommit(handles: number[], tokens: number[]): Promise<void> };
 
 // A commit the decode refused with every branch intact (rc 1) restored the
@@ -3352,6 +3453,7 @@ async function main(): Promise<void> {
       await testBranchStore();
       await testFastForward();
       await testBranchEvict();
+      await testClockRolling();
       await testCommitRollback();
       await testFailedCommitIsNoChange();
       await testWarmMultiTurnRecall();
@@ -3386,6 +3488,7 @@ async function main(): Promise<void> {
       await testBranchStore();
       await testFastForward();
       await testBranchEvict();
+      await testClockRolling();
       await testPplSanity();
       await testCommitRollback();
       await testFailedCommitIsNoChange();
