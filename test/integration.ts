@@ -1867,6 +1867,25 @@ async function testBranchEvict(): Promise<void> {
     assert(ctx._storeKvPressure().cellsUsed === 1, 'evict: release subtracts the evicted cell exactly');
     keeper.pruneSync();
     assert(ctx._storeKvPressure().cellsUsed === 0, 'evict: final release returns to zero');
+
+    const floored = Branch.create(ctx, 7, { temperature: 0 });
+    try {
+      await floored.prefill([1, 2]);
+      assert(ctx._storeKvPressure().cellsUsed === 2, 'evict: floor branch books only decoded cells');
+      let below = '';
+      try {
+        native._branchEvict(floored.handle, 6, 8);
+      } catch (e) {
+        below = (e as Error).message;
+      }
+      assert(below.includes("below the branch's owned prefix"), `evict: floor refuses below start (${below})`);
+      native._branchEvict(floored.handle, 7, 8);
+      assert(ctx._storeKvPressure().cellsUsed === 1, 'evict: floor branch evicts one decoded cell');
+      floored.pruneSync();
+      assert(ctx._storeKvPressure().cellsUsed === 0, 'evict: floor branch releases only decoded cells');
+    } finally {
+      floored.pruneSync();
+    }
   } finally {
     await ctx.dispose();
   }
