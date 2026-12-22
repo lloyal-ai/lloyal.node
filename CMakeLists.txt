@@ -116,6 +116,16 @@ set(LLAMA_BUILD_MTMD ON CACHE BOOL "Build the mtmd library" FORCE)
 set(MTMD_VIDEO OFF CACHE BOOL "mtmd video support (runtime ffmpeg)" FORCE)
 add_subdirectory(${LLAMA_CPP_DIR} llama.cpp)
 
+# Pinned llama.cpp's clef.cpp calls std::find without including <algorithm>;
+# libstdc++ C++20 (GCC 14+) no longer supplies it transitively. clef.cpp is in
+# llama.cpp/src/CMakeLists.txt's models glob for the `llama` target (compiled
+# in its unity batches), so include <algorithm> for that target on GNU >= 14
+# without patching the submodule.
+if(TARGET llama AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU"
+   AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 14)
+    target_compile_options(llama PRIVATE $<$<COMPILE_LANGUAGE:CXX>:SHELL:-include algorithm>)
+endif()
+
 # MSVC C++20 char8_t workaround: llama.cpp uses u8"" literals which MSVC treats
 # as char8_t[] in C++20, but then passes to functions expecting const char*.
 # Apply /Zc:char8_t- ONLY to llama.cpp targets, not globally (would break nlohmann/json).

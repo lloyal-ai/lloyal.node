@@ -2,8 +2,8 @@
 /**
  * Create platform-specific package for prebuilt binaries
  *
- * Usage: node scripts/create-platform-package.js <package-name> <os> <arch>
- * Example: node scripts/create-platform-package.js darwin-arm64 macos-14 arm64
+ * Usage: node scripts/create-platform-package.js <package-name> <os-runner> <arch>
+ * Example: node scripts/create-platform-package.js darwin-arm64 macos-15 arm64
  */
 
 const fs = require('fs');
@@ -13,7 +13,7 @@ const [packageName, osRunner, arch] = process.argv.slice(2);
 
 if (!packageName || !osRunner || !arch) {
   console.error('Usage: node create-platform-package.js <package-name> <os-runner> <arch>');
-  console.error('Example: node create-platform-package.js darwin-arm64 macos-14 arm64');
+  console.error('Example: node create-platform-package.js darwin-arm64 macos-15 arm64');
   process.exit(1);
 }
 
@@ -23,15 +23,13 @@ const PACKAGES_DIR = path.join(ROOT, 'packages');
 const PKG_DIR = path.join(PACKAGES_DIR, packageName);
 const BIN_DIR = path.join(PKG_DIR, 'bin');
 
-// Determine OS and CPU for package.json
-const OS_MAP = {
-  'macos-14': 'darwin',
-  'macos-13': 'darwin',
-  'ubuntu-22.04': 'linux',
-  'windows-2022': 'win32'
-};
-
-const osName = OS_MAP[osRunner] || process.platform;
+// Package name owns the target OS (darwin-arm64, linux-x64, win32-x64);
+// the runner label is only the build host.
+const osName = packageName.split('-')[0];
+if (!['darwin', 'linux', 'win32'].includes(osName)) {
+  console.error(`Unknown platform package OS in ${packageName}`);
+  process.exit(1);
+}
 
 console.log(`\n=== Creating platform package: @lloyal-labs/lloyal.node-${packageName} ===\n`);
 

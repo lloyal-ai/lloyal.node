@@ -35,7 +35,7 @@ jobs:
       matrix:
         include:
           # macOS
-          - os: macos-14
+          - os: macos-15
             arch: arm64
             gpu: metal
             package: darwin-arm64
@@ -117,15 +117,11 @@ jobs:
       # Platform-specific build dependencies
       - name: Install build tools (Linux x64)
         if: runner.os == 'Linux' && matrix.arch == 'x64' && matrix.gpu == 'cpu'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake
+        run: .github/scripts/provision-linux-toolchain.sh
 
       - name: Install build tools (Linux ARM64)
         if: runner.os == 'Linux' && matrix.arch == 'arm64'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake
+        run: .github/scripts/provision-linux-toolchain.sh
 
       # CUDA 12.2.2 for x64 - must match L4 GPU driver (535.x supports max 12.2)
       # PTX compiled with newer CUDA won't run on older drivers

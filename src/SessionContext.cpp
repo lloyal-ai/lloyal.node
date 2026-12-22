@@ -25,6 +25,42 @@
 
 namespace liblloyal_node {
 
+/** One JS-number boundary rule: finite, integral, and inside [minimum, maximum]. */
+template <typename T>
+static T parseIntegerValue(const Napi::Value& value, double minimum, double maximum,
+                           const std::string& message) {
+  Napi::Env env = value.Env();
+  if (!value.IsNumber()) {
+    throw Napi::TypeError::New(env, message);
+  }
+  const double number = value.As<Napi::Number>().DoubleValue();
+  if (!std::isfinite(number) || std::trunc(number) != number ||
+      number < minimum || number > maximum) {
+    throw Napi::RangeError::New(env, message);
+  }
+  return static_cast<T>(number);
+}
+
+static llama_pos parsePosition(const Napi::Value& value, const char* who) {
+  return parseIntegerValue<llama_pos>(value,
+      static_cast<double>(std::numeric_limits<llama_pos>::min()),
+      static_cast<double>(std::numeric_limits<llama_pos>::max()),
+      std::string(who) + ": positions must be finite 32-bit integers");
+}
+
+static llama_seq_id parseSeqId(const Napi::Value& value, const char* who) {
+  return parseIntegerValue<llama_seq_id>(value,
+      static_cast<double>(std::numeric_limits<llama_seq_id>::min()),
+      static_cast<double>(std::numeric_limits<llama_seq_id>::max()),
+      std::string(who) + ": sequence id must be a finite 32-bit integer");
+}
+
+static lloyal::branch::BranchHandle parseBranchHandle(const Napi::Value& value, const char* who) {
+  return parseIntegerValue<lloyal::branch::BranchHandle>(value, 0,
+      static_cast<double>(std::numeric_limits<uint32_t>::max()),
+      std::string(who) + ": handle must be a 32-bit unsigned integer");
+}
+
 // ===== ADAPTER FOR LIBLLOYAL COMPATIBILITY =====
 //
 // LloyalSamplingParams is now defined in SessionContext.hpp
@@ -770,15 +806,10 @@ struct OwnedMedia {
 };
 
 static size_t audioLimit(Napi::Object limits, const char* name) {
-  const auto value = limits.Get(name);
   const double maximum = std::min(9007199254740991.0,
       static_cast<double>(std::numeric_limits<size_t>::max()));
-  const double number = value.IsNumber() ? value.As<Napi::Number>().DoubleValue() : 0;
-  if (!std::isfinite(number) || number <= 0 || std::floor(number) != number || number > maximum) {
-    throw Napi::TypeError::New(limits.Env(),
-        std::string("audio limit ") + name + " must be a positive safe integer");
-  }
-  return static_cast<size_t>(number);
+  return parseIntegerValue<size_t>(limits.Get(name), 1, maximum,
+      std::string("audio limit ") + name + " must be a positive safe integer");
 }
 
 static std::span<const uint8_t> mediaBytes(Napi::Value value) {
@@ -792,12 +823,8 @@ static std::span<const uint8_t> mediaBytes(Napi::Value value) {
 }
 
 static int64_t videoMs(Napi::Value value, const char* what) {
-  const double number = value.IsNumber() ? value.As<Napi::Number>().DoubleValue() : -1;
-  if (!std::isfinite(number) || number < 0 || std::floor(number) != number ||
-      number > 9007199254740991.0) {
-    throw Napi::TypeError::New(value.Env(), std::string(what) + " must be a non-negative safe integer");
-  }
-  return static_cast<int64_t>(number);
+  return parseIntegerValue<int64_t>(value, 0, 9007199254740991.0,
+      std::string(what) + " must be a non-negative safe integer");
 }
 
 static Napi::Array videoList(Napi::Object input, const char* name, bool required) {
@@ -1168,6 +1195,9 @@ Napi::Object SessionContext::Init(Napi::Env env, Napi::Object exports) {
     InstanceMethod("_branchPrune", &SessionContext::held<&SessionContext::_branchPrune>),
     InstanceMethod("_branchPruneSubtree", &SessionContext::held<&SessionContext::_branchPruneSubtree>),
     InstanceMethod("_branchFastForward", &SessionContext::held<&SessionContext::_branchFastForward>),
+    InstanceMethod("_branchEvict", &SessionContext::held<&SessionContext::_branchEvict>),
+    InstanceMethod("_branchRevision", &SessionContext::held<&SessionContext::_branchRevision>),
+    InstanceMethod("_branchLedger", &SessionContext::held<&SessionContext::_branchLedger>),
     InstanceMethod("_branchParent", &SessionContext::held<&SessionContext::_branchParent>),
     InstanceMethod("_branchForkHead", &SessionContext::held<&SessionContext::_branchForkHead>),
     InstanceMethod("_branchChildren", &SessionContext::held<&SessionContext::_branchChildren>),
@@ -1661,14 +1691,14 @@ Napi::Value SessionContext::kvCacheSize(const Napi::CallbackInfo& info) {
 
   // Extract optional sequenceId parameter (defaults to 0)
   // Pattern matches HybridSessionContext.cpp:573-583
-  double sequenceId = 0.0;
+  llama_seq_id sequenceId = 0;
   if (info.Length() > 0 && info[0].IsNumber()) {
-    sequenceId = info[0].As<Napi::Number>().DoubleValue();
+    sequenceId = parseSeqId(info[0], "kvCacheSize");
   }
 
   // Get max position in KV cache for specified sequence
   // Returns -1 if empty (not 0!)
-  llama_pos max_pos = lloyal::kv::pos_max(_context, toSeqId(sequenceId));
+  llama_pos max_pos = lloyal::kv::pos_max(_context, sequenceId);
 
   return Napi::Number::New(env, static_cast<double>(max_pos));
 }
@@ -1707,10 +1737,10 @@ Napi::Value SessionContext::kvSeqCopy(const Napi::CallbackInfo& info) {
     throw Napi::TypeError::New(env, "Expected (srcSeqId: number, dstSeqId: number[, p0: number, p1: number])");
   }
 
-  llama_seq_id src = toSeqId(info[0].As<Napi::Number>().DoubleValue());
-  llama_seq_id dst = toSeqId(info[1].As<Napi::Number>().DoubleValue());
-  llama_pos p0 = info.Length() > 2 ? toPos(info[2].As<Napi::Number>().DoubleValue()) : 0;
-  llama_pos p1 = info.Length() > 3 ? toPos(info[3].As<Napi::Number>().DoubleValue()) : -1;
+  llama_seq_id src = parseSeqId(info[0], "kvSeqCopy");
+  llama_seq_id dst = parseSeqId(info[1], "kvSeqCopy");
+  llama_pos p0 = info.Length() > 2 ? parsePosition(info[2], "kvSeqCopy") : 0;
+  llama_pos p1 = info.Length() > 3 ? parsePosition(info[3], "kvSeqCopy") : -1;
 
   lloyal::kv::seq_cp(_context, src, dst, p0, p1);
   return env.Undefined();
@@ -1724,7 +1754,7 @@ Napi::Value SessionContext::kvSeqKeep(const Napi::CallbackInfo& info) {
     throw Napi::TypeError::New(env, "Expected (seqId)");
   }
 
-  llama_seq_id seq = toSeqId(info[0].As<Napi::Number>().DoubleValue());
+  llama_seq_id seq = parseSeqId(info[0], "kvSeqKeep");
   lloyal::kv::seq_keep(_context, seq);
   return env.Undefined();
 }
@@ -1737,7 +1767,7 @@ Napi::Value SessionContext::kvSeqPosMax(const Napi::CallbackInfo& info) {
     throw Napi::TypeError::New(env, "Expected (seqId)");
   }
 
-  llama_seq_id seq = toSeqId(info[0].As<Napi::Number>().DoubleValue());
+  llama_seq_id seq = parseSeqId(info[0], "kvSeqPosMax");
   llama_pos pos = lloyal::kv::pos_max(_context, seq);
   return Napi::Number::New(env, static_cast<double>(pos));
 }
@@ -2296,7 +2326,7 @@ Napi::Value SessionContext::_branchCreate(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchCreate requires (position[, params[, nBatch[, grammar]]])");
   }
 
-  auto position = static_cast<llama_pos>(info[0].As<Napi::Number>().Int32Value());
+  auto position = parsePosition(info[0], "_branchCreate");
 
   // Extract sampling params from JS object (optional 2nd arg)
   LloyalSamplingParams params;
@@ -2344,7 +2374,7 @@ Napi::Value SessionContext::_branchFork(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchFork requires (handle, cloneLogits?)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
 
   lloyal::branch::ForkOpts opts;
   if (info.Length() >= 2 && info[1].IsBoolean()) {
@@ -2366,11 +2396,11 @@ Napi::Value SessionContext::_branchPrefill(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   ensureNotDisposed();
 
-  if (info.Length() < 2 || !info[0].IsNumber() || !info[1].IsArray()) {
+  if (info.Length() < 2 || !info[1].IsArray()) {
     throw Napi::Error::New(env, "_branchPrefill requires (handle, tokens[])");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
 
   Napi::Array jsTokens = info[1].As<Napi::Array>();
   std::vector<llama_token> tokens;
@@ -2398,7 +2428,7 @@ Napi::Value SessionContext::_branchSample(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchSample requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   auto token = lloyal::branch::sample(handle, _branchStore);
 
   return Napi::Number::New(env, token);
@@ -2412,7 +2442,7 @@ Napi::Value SessionContext::_branchAccept(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchAccept requires (handle, token)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   auto token = static_cast<llama_token>(info[1].As<Napi::Number>().Int32Value());
 
   lloyal::branch::accept_token(handle, token, _branchStore);
@@ -2429,7 +2459,7 @@ Napi::Value SessionContext::_branchGetPosition(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchGetPosition requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   auto position = lloyal::branch::get_position(handle, _branchStore);
 
   return Napi::Number::New(env, position);
@@ -2443,7 +2473,7 @@ Napi::Value SessionContext::_branchGetPerplexity(const Napi::CallbackInfo& info)
     throw Napi::Error::New(env, "_branchGetPerplexity requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   auto ppl = lloyal::branch::get_perplexity(handle, _branchStore);
 
   return Napi::Number::New(env, ppl);
@@ -2457,7 +2487,7 @@ Napi::Value SessionContext::_branchGetLogits(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchGetLogits requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   const float* logits = lloyal::branch::get_logits(handle, _branchStore);
 
   if (!logits) {
@@ -2478,7 +2508,7 @@ Napi::Value SessionContext::_branchLogitsAt(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   ensureNotDisposed();
 
-  if (info.Length() < 2 || !info[0].IsNumber() || !info[1].IsTypedArray()) {
+  if (info.Length() < 2 || !info[1].IsTypedArray()) {
     throw Napi::Error::New(env, "_branchLogitsAt requires (handle, Int32Array)");
   }
 
@@ -2487,7 +2517,7 @@ Napi::Value SessionContext::_branchLogitsAt(const Napi::CallbackInfo& info) {
     throw Napi::TypeError::New(env, "_branchLogitsAt: indices must be Int32Array");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   Napi::Int32Array indices = ta.As<Napi::Int32Array>();
   size_t n = indices.ElementLength();
 
@@ -2511,12 +2541,11 @@ Napi::Value SessionContext::_branchSetLogits(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   ensureNotDisposed();
 
-  if (info.Length() < 2 || !info[0].IsNumber() || !info[1].IsTypedArray()) {
+  if (info.Length() < 2 || !info[1].IsTypedArray()) {
     throw Napi::Error::New(env, "_branchSetLogits requires (handle, Float32Array)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(
-      info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
 
   Napi::TypedArray ta = info[1].As<Napi::TypedArray>();
   if (ta.TypedArrayType() != napi_float32_array) {
@@ -2542,7 +2571,7 @@ Napi::Value SessionContext::_branchPrune(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchPrune requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   lloyal::branch::prune(handle, _branchStore);
 
   return env.Undefined();
@@ -2557,7 +2586,7 @@ Napi::Value SessionContext::_branchSamplerChainReseed(const Napi::CallbackInfo& 
     throw Napi::Error::New(env, "_branchSamplerChainReseed requires (handle, seed)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   auto seed = static_cast<uint32_t>(info[1].As<Napi::Number>().Uint32Value());
 
   // The branch owns its sampler: reseeding through it records the change, so a
@@ -2579,7 +2608,7 @@ Napi::Value SessionContext::_branchSteer(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchSteer requires (handle, biases[])");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
 
   if (!info[1].IsArray()) {
     throw Napi::Error::New(env, "_branchSteer: biases must be an array");
@@ -2633,7 +2662,7 @@ Napi::Value SessionContext::_branchClearSteer(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchClearSteer requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
 
   lloyal::branch::clear_steer(handle, _branchStore);
 
@@ -2648,7 +2677,7 @@ Napi::Value SessionContext::_branchSetSamplerParams(const Napi::CallbackInfo& in
     throw Napi::Error::New(env, "_branchSetSamplerParams requires (handle, params)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
 
   LloyalSamplingParams params;
   if (info[1].IsObject()) {
@@ -2668,7 +2697,7 @@ Napi::Value SessionContext::_branchSetGrammar(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchSetGrammar requires (handle, grammarStr)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
 
   std::string grammar_str = info[1].As<Napi::String>().Utf8Value();
 
@@ -2690,7 +2719,7 @@ Napi::Value SessionContext::_branchSetGrammarOrder(const Napi::CallbackInfo& inf
     throw Napi::Error::New(env, "_branchSetGrammarOrder requires (handle, sampleFirst: boolean)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   lloyal::branch::set_grammar_order(handle, info[1].As<Napi::Boolean>().Value(), _branchStore);
 
   return env.Undefined();
@@ -2704,7 +2733,7 @@ Napi::Value SessionContext::_branchSetGrammarLazy(const Napi::CallbackInfo& info
     throw Napi::Error::New(env, "_branchSetGrammarLazy requires (handle, grammarStr, triggerPatterns, triggerTokens)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   std::string grammar_str = info[1].As<Napi::String>().Utf8Value();
 
   // Extract trigger patterns (string[])
@@ -2739,7 +2768,7 @@ Napi::Value SessionContext::_branchModelEntropy(const Napi::CallbackInfo& info) 
     throw Napi::TypeError::New(env, "_branchModelEntropy requires (handle[, base])");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
 
   std::string baseStr = "nats";
   if (info.Length() >= 2 && info[1].IsString()) {
@@ -2768,7 +2797,7 @@ Napi::Value SessionContext::_branchModelSurprisal(const Napi::CallbackInfo& info
     throw Napi::TypeError::New(env, "_branchModelSurprisal requires (handle, token[, base])");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   auto token = static_cast<int32_t>(info[1].As<Napi::Number>().Int32Value());
 
   std::string baseStr = "nats";
@@ -2798,7 +2827,7 @@ Napi::Value SessionContext::_branchGetSamplingPerplexity(const Napi::CallbackInf
     throw Napi::TypeError::New(env, "_branchGetSamplingPerplexity requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   float ppl = lloyal::branch::get_sampling_perplexity(handle, _branchStore);
 
   return Napi::Number::New(env, static_cast<double>(ppl));
@@ -2812,7 +2841,7 @@ Napi::Value SessionContext::_branchSetLogitBias(const Napi::CallbackInfo& info) 
     throw Napi::TypeError::New(env, "_branchSetLogitBias requires (handle, biases[])");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
 
   if (!info[1].IsArray()) {
     throw Napi::TypeError::New(env, "_branchSetLogitBias: biases must be an array");
@@ -2854,7 +2883,7 @@ Napi::Value SessionContext::_branchClearLogitBias(const Napi::CallbackInfo& info
     throw Napi::TypeError::New(env, "_branchClearLogitBias requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   lloyal::branch::clear_logit_bias(handle, _branchStore);
 
   return env.Undefined();
@@ -2887,8 +2916,7 @@ Napi::Value SessionContext::_storeCommit(const Napi::CallbackInfo& info) {
   std::vector<lloyal::branch::DecodeEachItem> items(n);
 
   for (uint32_t i = 0; i < n; i++) {
-    items[i].handle = static_cast<lloyal::branch::BranchHandle>(
-      jsHandles.Get(i).As<Napi::Number>().Uint32Value());
+    items[i].handle = parseBranchHandle(jsHandles.Get(i), "branch");
     items[i].token = static_cast<llama_token>(
       jsTokens.Get(i).As<Napi::Number>().Int32Value());
   }
@@ -2924,8 +2952,7 @@ Napi::Value SessionContext::_storePrefill(const Napi::CallbackInfo& info) {
   std::vector<std::vector<llama_token>> tokenStorage(n);
 
   for (uint32_t i = 0; i < n; i++) {
-    handles[i] = static_cast<lloyal::branch::BranchHandle>(
-      jsHandles.Get(i).As<Napi::Number>().Uint32Value());
+    handles[i] = parseBranchHandle(jsHandles.Get(i), "branch");
 
     Napi::Array jsArr = jsTokenArrays.Get(i).As<Napi::Array>();
     uint32_t len = jsArr.Length();
@@ -3084,8 +3111,7 @@ Napi::Value SessionContext::_storePrefillMultimodal(const Napi::CallbackInfo& in
   std::vector<OwnedMedia> media(n);
 
   for (uint32_t i = 0; i < n; i++) {
-    handles[i] = static_cast<lloyal::branch::BranchHandle>(
-      jsHandles.Get(i).As<Napi::Number>().Uint32Value());
+    handles[i] = parseBranchHandle(jsHandles.Get(i), "branch");
 
     Napi::Array jsSep = jsSeps.Get(i).As<Napi::Array>();
     sepStorage[i].resize(jsSep.Length());
@@ -3203,20 +3229,18 @@ Napi::Value SessionContext::_storeMergeLogits(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   ensureNotDisposed();
 
-  if (info.Length() < 3 || !info[0].IsNumber() || !info[1].IsArray() || !info[2].IsNumber()) {
+  if (info.Length() < 3 || !info[1].IsArray() || !info[2].IsNumber()) {
     throw Napi::Error::New(env, "_storeMergeLogits requires (dstHandle, srcHandles[], alpha)");
   }
 
-  auto dstHandle = static_cast<lloyal::branch::BranchHandle>(
-      info[0].As<Napi::Number>().Uint32Value());
+  auto dstHandle = parseBranchHandle(info[0], "branch");
 
   Napi::Array jsSrcs = info[1].As<Napi::Array>();
   uint32_t n = jsSrcs.Length();
 
   std::vector<lloyal::branch::BranchHandle> srcHandles(n);
   for (uint32_t i = 0; i < n; i++) {
-    srcHandles[i] = static_cast<lloyal::branch::BranchHandle>(
-        jsSrcs.Get(i).As<Napi::Number>().Uint32Value());
+    srcHandles[i] = parseBranchHandle(jsSrcs.Get(i), "branch");
   }
 
   float alpha = static_cast<float>(info[2].As<Napi::Number>().DoubleValue());
@@ -3237,12 +3261,12 @@ Napi::Value SessionContext::_branchFastForward(const Napi::CallbackInfo& info) {
   Napi::Env env = info.Env();
   ensureNotDisposed();
 
-  if (info.Length() < 2 || !info[0].IsNumber() || !info[1].IsNumber()) {
+  if (info.Length() < 2) {
     throw Napi::Error::New(env, "_branchFastForward requires (parent, child)");
   }
 
-  auto parent = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
-  auto child = static_cast<lloyal::branch::BranchHandle>(info[1].As<Napi::Number>().Uint32Value());
+  auto parent = parseBranchHandle(info[0], "branch");
+  auto child = parseBranchHandle(info[1], "branch");
   try {
     lloyal::branch::fast_forward(parent, child, _branchStore);
   } catch (const std::exception& e) {
@@ -3250,6 +3274,75 @@ Napi::Value SessionContext::_branchFastForward(const Napi::CallbackInfo& info) {
   }
 
   return env.Undefined();
+}
+
+Napi::Value SessionContext::_branchEvict(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  ensureNotDisposed();
+
+  if (info.Length() < 3) {
+    throw Napi::Error::New(env, "_branchEvict requires (handle, p0, p1)");
+  }
+
+  auto handle = parseBranchHandle(info[0], "_branchEvict");
+  auto p0 = parsePosition(info[1], "_branchEvict");
+  auto p1 = parsePosition(info[2], "_branchEvict");
+  try {
+    _branchStore.evict(handle, p0, p1);
+  } catch (const std::exception& e) {
+    throw Napi::Error::New(env, std::string("_branchEvict: ") + e.what());
+  }
+
+  return env.Undefined();
+}
+
+Napi::Value SessionContext::_branchRevision(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  ensureNotDisposed();
+
+  if (info.Length() < 1) {
+    throw Napi::Error::New(env, "_branchRevision requires (handle)");
+  }
+
+  auto handle = parseBranchHandle(info[0], "_branchRevision");
+  return Napi::Number::New(env, static_cast<double>(_branchStore.revision(handle)));
+}
+
+Napi::Value SessionContext::_branchLedger(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  ensureNotDisposed();
+
+  if (info.Length() < 1) {
+    throw Napi::Error::New(env, "_branchLedger requires (handle)");
+  }
+
+  auto handle = parseBranchHandle(info[0], "_branchLedger");
+  const auto records = _branchStore.ledger(handle);
+  Napi::Array result = Napi::Array::New(env, records.size());
+  for (size_t i = 0; i < records.size(); ++i) {
+    const auto& rec = records[i];
+    Napi::Object obj = Napi::Object::New(env);
+    const char* kind = nullptr;
+    switch (rec.kind) {
+      case lloyal::branch::LedgerRecord::Kind::Media: kind = "media"; break;
+      case lloyal::branch::LedgerRecord::Kind::Evicted: kind = "evicted"; break;
+      default:
+        throw Napi::Error::New(env, "_branchLedger: unknown ledger record kind");
+    }
+    obj.Set("kind", Napi::String::New(env, kind));
+    obj.Set("p0", Napi::Number::New(env, static_cast<double>(rec.p0)));
+    obj.Set("p1", Napi::Number::New(env, static_cast<double>(rec.p1)));
+    Napi::Array runs = Napi::Array::New(env, rec.runs.size());
+    for (size_t j = 0; j < rec.runs.size(); ++j) {
+      Napi::Object run = Napi::Object::New(env);
+      run.Set("position", Napi::Number::New(env, static_cast<double>(rec.runs[j].position)));
+      run.Set("cells", Napi::Number::New(env, static_cast<double>(rec.runs[j].cells)));
+      runs.Set(static_cast<uint32_t>(j), run);
+    }
+    obj.Set("runs", runs);
+    result.Set(static_cast<uint32_t>(i), obj);
+  }
+  return result;
 }
 
 Napi::Value SessionContext::_branchPruneSubtree(const Napi::CallbackInfo& info) {
@@ -3260,7 +3353,7 @@ Napi::Value SessionContext::_branchPruneSubtree(const Napi::CallbackInfo& info) 
     throw Napi::Error::New(env, "_branchPruneSubtree requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   lloyal::branch::pruneSubtree(handle, _branchStore);
 
   return env.Undefined();
@@ -3274,7 +3367,7 @@ Napi::Value SessionContext::_branchParent(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchParent requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   auto parent = _branchStore.parent(handle);
 
   return Napi::Number::New(env, parent);
@@ -3288,7 +3381,7 @@ Napi::Value SessionContext::_branchForkHead(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchForkHead requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   auto fh = lloyal::branch::get_fork_head(handle, _branchStore);
 
   return Napi::Number::New(env, fh);
@@ -3302,7 +3395,7 @@ Napi::Value SessionContext::_branchChildren(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchChildren requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   const auto& children = _branchStore.children(handle);
 
   Napi::Array result = Napi::Array::New(env, children.size());
@@ -3321,7 +3414,7 @@ Napi::Value SessionContext::_branchIsLeaf(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchIsLeaf requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
 
   return Napi::Boolean::New(env, _branchStore.isLeaf(handle));
 }
@@ -3334,7 +3427,7 @@ Napi::Value SessionContext::_branchIsActive(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_branchIsActive requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
 
   return Napi::Boolean::New(env, _branchStore.isActive(handle));
 }
@@ -3347,7 +3440,7 @@ Napi::Value SessionContext::_storeRetainOnly(const Napi::CallbackInfo& info) {
     throw Napi::Error::New(env, "_storeRetainOnly requires (handle)");
   }
 
-  auto handle = static_cast<lloyal::branch::BranchHandle>(info[0].As<Napi::Number>().Uint32Value());
+  auto handle = parseBranchHandle(info[0], "branch");
   _branchStore.retainOnly(handle);
 
   return env.Undefined();

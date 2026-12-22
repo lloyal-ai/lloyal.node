@@ -322,6 +322,9 @@ private:
   Napi::Value _branchPrune(const Napi::CallbackInfo& info);
   Napi::Value _branchPruneSubtree(const Napi::CallbackInfo& info);
   Napi::Value _branchFastForward(const Napi::CallbackInfo& info);
+  Napi::Value _branchEvict(const Napi::CallbackInfo& info);
+  Napi::Value _branchRevision(const Napi::CallbackInfo& info);
+  Napi::Value _branchLedger(const Napi::CallbackInfo& info);
   Napi::Value _branchParent(const Napi::CallbackInfo& info);
   Napi::Value _branchForkHead(const Napi::CallbackInfo& info);
   Napi::Value _branchChildren(const Napi::CallbackInfo& info);
@@ -417,14 +420,6 @@ private:
     if (_disposed) {
       throw Napi::Error::New(Env(), "Context has been disposed");
     }
-  }
-
-  inline llama_seq_id toSeqId(double id) {
-    return static_cast<llama_seq_id>(id);
-  }
-
-  inline llama_pos toPos(double pos) {
-    return static_cast<llama_pos>(pos);
   }
 
   // Parse base string ("nats", "bits", "base10") to lloyal::metrics::Base enum

@@ -1316,8 +1316,14 @@ async function testFormatEdgeCases(ctx: SessionContext): Promise<void> {
 // wrapper surface and real-world workflows.
 // ═══════════════════════════════════════════════════════════════════════════
 
-/** The native fast-forward, which the installed SDK version does not declare yet. */
-type FastForwardSurface = { _branchFastForward(parent: number, child: number): void; _branchChildren(handle: number): number[] };
+/** Native branch methods the installed SDK version does not declare yet. */
+type NativeBranchSurface = {
+  _branchFastForward(parent: number, child: number): void;
+  _branchChildren(handle: number): number[];
+  _branchEvict(handle: number, p0: number, p1: number): void;
+  _branchRevision(handle: number): number;
+  _branchLedger(handle: number): Array<{ kind: 'media' | 'evicted'; p0: number; p1: number; runs: Array<{ position: number; cells: number }> }>;
+};
 
 async function testFastForward(): Promise<void> {
   console.log('\n--- Fast-forward ---');
@@ -1329,7 +1335,7 @@ async function testFastForward(): Promise<void> {
     nThreads: 4,
     nSeqMax: 8
   });
-  const native = ctx as unknown as FastForwardSurface;
+  const native = ctx as unknown as NativeBranchSurface;
 
   try {
     const prompt: number[] = await ctx.tokenize("The capital of France is");
@@ -1786,11 +1792,211 @@ async function testCommitRollback(): Promise<void> {
   }
 }
 
+async function testBranchEvict(): Promise<void> {
+  console.log('\n--- Branch evict / ledger / revision ---');
+  const ctx: SessionContext = await addon.createContext({
+    modelPath: MODEL_PATH,
+    nCtx: 2048,
+    nBatch: 128,
+    nThreads: 4,
+    nSeqMax: 4,
+  });
+  const native = ctx as unknown as NativeBranchSurface;
+  try {
+    const root = Branch.create(ctx, 0, { temperature: 0 });
+    await root.prefill(await ctx.tokenize("The capital of France is"));
+    const child = await root.fork();
+    await child.prefill(await ctx.tokenize(" Paris. The capital of Germany is", false));
+    native._branchFastForward(root.handle, child.handle);
+
+    const before = ctx._storeKvPressure().cellsUsed;
+    const revBefore = native._branchRevision(root.handle);
+    assert(native._branchLedger(root.handle).length === 0, 'evict: fresh text branch has no ledger records');
+    native._branchEvict(root.handle, 1, 2);
+    const pressure = ctx._storeKvPressure();
+    assert(pressure.cellsUsed === before - 1, `evict: one interior cell refunded (${before} -> ${pressure.cellsUsed})`);
+    assert(native._branchRevision(root.handle) === revBefore + 1, 'evict: revision bumped');
+    const ledger = native._branchLedger(root.handle);
+    assert(ledger.length === 1 && ledger[0].kind === 'evicted' && ledger[0].p0 === 1 && ledger[0].p1 === 2,
+      'evict: ledger records the evicted range');
+    let refused = false;
+    try {
+      native._branchEvict(root.handle, 1, root.position);
+    } catch (e) {
+      refused = (e as Error).message.includes('range reaches the tail of the sequence');
+    }
+    assert(refused, 'evict: tail range is refused');
+    const invalidRanges: Array<[number, number]> = [
+      [4294967297, 4294967298],
+      [0.5, 1],
+      [Number.NaN, 1],
+      [0, Number.POSITIVE_INFINITY],
+      [1, 1.5],
+    ];
+    for (const [p0, p1] of invalidRanges) {
+      let bad = '';
+      try {
+        native._branchEvict(root.handle, p0, p1);
+      } catch (e) {
+        bad = (e as Error).message;
+      }
+      assert(bad.includes('finite 32-bit integer'), `evict: invalid range ${p0}..${p1} refused (${bad})`);
+    }
+    let badHandle = '';
+    try {
+      native._branchEvict(4294967297, 1, 2);
+    } catch (e) {
+      badHandle = (e as Error).message;
+    }
+    assert(badHandle.includes('32-bit unsigned integer'), `evict: invalid handle refused (${badHandle})`);
+    for (const call of [
+      (h: number) => native._branchRevision(h),
+      (h: number) => native._branchLedger(h),
+    ]) {
+      let badRead = '';
+      try {
+        call(4294967297);
+      } catch (e) {
+        badRead = (e as Error).message;
+      }
+      assert(badRead.includes('32-bit unsigned integer'), `read: invalid handle refused (${badRead})`);
+    }
+    const keeper = Branch.create(ctx, 0, { temperature: 0 });
+    await keeper.prefill([1]);
+    root.pruneSync();
+    assert(ctx._storeKvPressure().cellsUsed === 1, 'evict: release subtracts the evicted cell exactly');
+    keeper.pruneSync();
+    assert(ctx._storeKvPressure().cellsUsed === 0, 'evict: final release returns to zero');
+
+    const floored = Branch.create(ctx, 7, { temperature: 0 });
+    try {
+      await floored.prefill([1, 2]);
+      assert(ctx._storeKvPressure().cellsUsed === 2, 'evict: floor branch books only decoded cells');
+      let below = '';
+      try {
+        native._branchEvict(floored.handle, 6, 8);
+      } catch (e) {
+        below = (e as Error).message;
+      }
+      assert(below.includes("below the branch's owned prefix"), `evict: floor refuses below start (${below})`);
+      native._branchEvict(floored.handle, 7, 8);
+      assert(ctx._storeKvPressure().cellsUsed === 1, 'evict: floor branch evicts one decoded cell');
+      floored.pruneSync();
+      assert(ctx._storeKvPressure().cellsUsed === 0, 'evict: floor branch releases only decoded cells');
+    } finally {
+      floored.pruneSync();
+    }
+  } finally {
+    await ctx.dispose();
+  }
+}
+
+async function testClockRolling(): Promise<void> {
+  console.log('\n--- Rolling clock: pinned start, rolling Now block, reminder ---');
+  const clockModel = TEXT_MODELS.find((modelPath) => path.basename(modelPath).startsWith('Qwen3.5-4B'));
+  if (!clockModel) {
+    console.log('  [SKIP] rolling clock requires Qwen3.5-4B');
+    return;
+  }
+  const ctx: SessionContext = await addon.createContext({
+    modelPath: clockModel,
+    nCtx: 2048,
+    nBatch: 128,
+    nThreads: 4,
+    nSeqMax: 4,
+  });
+  const native = ctx as unknown as NativeBranchSurface;
+  const formatClosed = (content: string): string =>
+    ctx.formatChatSync(JSON.stringify([{ role: 'user', content }]), {
+      addGenerationPrompt: false,
+      enableThinking: false,
+    }).prompt;
+  const tokensFor = async (text: string): Promise<number[]> => ctx.tokenize(text, false);
+  const ask = async (branch: Branch, question: string): Promise<string> => {
+    const formatted = ctx.formatChatSync(JSON.stringify([{ role: 'user', content: question }]), {
+      enableThinking: false,
+    });
+    await branch.prefill(await tokensFor(formatted.prompt));
+    let answer = '';
+    for (let i = 0; i < 32; i++) {
+      const next = await branch.produce();
+      if (next.isStop) break;
+      answer += next.text;
+      await branch.commit(next.token);
+    }
+    return answer.trim();
+  };
+
+  try {
+    const root = Branch.create(ctx, 0, { temperature: 0 });
+    await root.prefill(await tokensFor(formatClosed(
+      'Session start: 10:00. Remind me in 5 minutes to heat up my coffee.',
+    )));
+    const prefixEnd = root.position;
+    // The control forks before the rolling blocks, so it can retain an older
+    // Now block that the tested branch evicts.
+    const control = await root.fork();
+    await root.prefill(await tokensFor(formatClosed('Now: 10:03.')));
+    await control.prefill(await tokensFor(formatClosed('Now: 10:03.')));
+    const firstNowEnd = root.position;
+
+    const early = await root.fork();
+    let earlyAnswer: string;
+    try {
+      earlyAnswer = await ask(early, 'How many minutes have passed since the session start? Answer with a number only.');
+    } finally {
+      early.pruneSync();
+    }
+    assert(Number(earlyAnswer.match(/\d+/)?.[0]) === 3,
+      `clock: at 10:03 three minutes have elapsed (got ${JSON.stringify(earlyAnswer)})`);
+
+    await root.prefill(await tokensFor(formatClosed('Now: 10:05.')));
+    await control.prefill(await tokensFor(formatClosed('Now: 10:05.')));
+    native._branchEvict(root.handle, prefixEnd, firstNowEnd);
+
+    const timesQuestion = 'What times appear in the Now notes? Answer with times only.';
+    const due = await root.fork();
+    let dueAnswer: string;
+    try {
+      dueAnswer = await ask(due, timesQuestion);
+    } finally {
+      due.pruneSync();
+    }
+    assert(/10:05/.test(dueAnswer) && !/10:03/.test(dueAnswer),
+      `clock: the evicted 10:03 Now block no longer appears (got ${JSON.stringify(dueAnswer)})`);
+
+    const retained = await control.fork();
+    let retainedAnswer: string;
+    try {
+      retainedAnswer = await ask(retained, timesQuestion);
+    } finally {
+      retained.pruneSync();
+    }
+    assert(/10:03/.test(retainedAnswer) && /10:05/.test(retainedAnswer),
+      `clock: the control still sees both Now blocks (got ${JSON.stringify(retainedAnswer)})`);
+
+    const reminder = await root.fork();
+    let reminderAnswer: string;
+    try {
+      reminderAnswer = await ask(reminder, 'What should you remind me about? Answer briefly.');
+    } finally {
+      reminder.pruneSync();
+    }
+    assert(/coffee/i.test(reminderAnswer),
+      `clock: the reminder survives the rolling eviction (got ${JSON.stringify(reminderAnswer)})`);
+
+    control.pruneSync();
+    root.pruneSync();
+  } finally {
+    await ctx.dispose();
+  }
+}
+
+type CommitSurface = NativeBranchSurface & { _storeCommit(handles: number[], tokens: number[]): Promise<void> };
+
 // A commit the decode refused with every branch intact (rc 1) restored the
 // branch, so it is no change: a fork taken before it still fast-forwards. The
 // same holds for a commit refused before any accept.
-type CommitSurface = FastForwardSurface & { _storeCommit(handles: number[], tokens: number[]): Promise<void> };
-
 async function testFailedCommitIsNoChange(): Promise<void> {
   console.log('\n--- A failed commit is no change ---');
 
@@ -2709,7 +2915,7 @@ async function testMultimodal(): Promise<void> {
     typeV: 'q4_0',
     nThreads: 4,
   } as never);
-  const mm = ctx as unknown as {
+  const mm = ctx as unknown as NativeBranchSurface & {
     _storePrefillMultimodal(
       handles: number[], seps: number[][], prompts: string[], bitmaps: Buffer[][],
     ): Promise<Array<{
@@ -2776,7 +2982,6 @@ async function testMultimodal(): Promise<void> {
     const [typedRes] = await mm._storePrefillMultimodal([typedBranch.handle], [[]], [userPrompt], [[typed]]);
     assert(typedRes.error === undefined && typedRes.tokensDecoded === tokensDecoded,
       `typed image prefills as the bare buffer does (${typedRes.tokensDecoded} == ${tokensDecoded}${typedRes.error ? ': ' + typedRes.error : ''})`);
-    await typedBranch.prune();
     if (vl.mrope) {
       assert(positionAdvance < tokensDecoded,
         `M-RoPE decouple: positionAdvance (${positionAdvance}) < tokensDecoded (${tokensDecoded})`);
@@ -2788,6 +2993,41 @@ async function testMultimodal(): Promise<void> {
     // models) exercised decode::embd's sub-chunk loop; reaching here with a
     // coherent KV is the observable (a broken view/pos repack would throw or
     // corrupt the grounded answer below).
+
+    // The media ledger record maps the image's cells back to its positions:
+    // M-RoPE carries explicit runs at the base position; plain positions use
+    // one cell per position and leave runs empty. Evicting that exact span on
+    // the typed branch must charge exactly the recorded media cells.
+    const typedLedger = mm._branchLedger(typedBranch.handle);
+    const mediaRecords = typedLedger.filter((r) => r.kind === 'media');
+    assert(mediaRecords.length === 1, `ledger: one media record for one image (got ${mediaRecords.length})`);
+    const media = mediaRecords[0];
+    assert(media.p1 > media.p0, `ledger: media span ${media.p0}..${media.p1}`);
+    let mediaCells = 0;
+    if (vl.mrope) {
+      assert(media.runs.length > 0, 'ledger: M-RoPE media carries position runs');
+      for (const run of media.runs) {
+        assert(run.position >= media.p0 && run.position < media.p1,
+          `ledger: run position ${run.position} inside ${media.p0}..${media.p1}`);
+        assert(run.cells > 0, `ledger: run cells ${run.cells} positive`);
+        mediaCells += run.cells;
+      }
+    } else {
+      assert(media.runs.length === 0, 'ledger: plain-position media leaves runs empty');
+      mediaCells = media.p1 - media.p0;
+    }
+    assert(mediaCells > 0, `ledger: media cells ${mediaCells} positive`);
+    await typedBranch.prefill([1]);
+    const cellsBeforeEvict: number = mm._storeKvPressure().cellsUsed;
+    mm._branchEvict(typedBranch.handle, media.p0, media.p1);
+    const cellsAfterEvict: number = mm._storeKvPressure().cellsUsed;
+    assert(cellsBeforeEvict - cellsAfterEvict === mediaCells,
+      `ledger: evicting ${media.p0}..${media.p1} charges media cells ${mediaCells} (${cellsBeforeEvict - cellsAfterEvict})`);
+    const evictedLedger = mm._branchLedger(typedBranch.handle);
+    assert(evictedLedger.some((r) => r.kind === 'evicted' && r.p0 === media.p0 && r.p1 === media.p1),
+      'ledger: eviction records the media span');
+    await typedBranch.prune();
+    assert(mm._storeKvPressure().cellsUsed === cells1, 'ledger: evict probe release leaves the image branch intact');
 
     // Grounded answer on the image
     const gen: number[] = [];
@@ -3265,6 +3505,8 @@ async function main(): Promise<void> {
       // recurrent model (LLAMA_TEST_MODEL=Qwen3.5) apart from the rest of the text suite.
       await testBranchStore();
       await testFastForward();
+      await testBranchEvict();
+      await testClockRolling();
       await testCommitRollback();
       await testFailedCommitIsNoChange();
       await testWarmMultiTurnRecall();
@@ -3298,6 +3540,8 @@ async function main(): Promise<void> {
       await testBranchPrefillAndLogits();
       await testBranchStore();
       await testFastForward();
+      await testBranchEvict();
+      await testClockRolling();
       await testPplSanity();
       await testCommitRollback();
       await testFailedCommitIsNoChange();
