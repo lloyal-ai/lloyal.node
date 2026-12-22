@@ -422,14 +422,6 @@ private:
     }
   }
 
-  inline llama_seq_id toSeqId(double id) {
-    return static_cast<llama_seq_id>(id);
-  }
-
-  inline llama_pos toPos(double pos) {
-    return static_cast<llama_pos>(pos);
-  }
-
   // Parse base string ("nats", "bits", "base10") to lloyal::metrics::Base enum
   static lloyal::metrics::Base parseBase(const std::string& baseStr);
 };

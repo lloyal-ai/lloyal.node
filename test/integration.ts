@@ -1826,6 +1826,41 @@ async function testBranchEvict(): Promise<void> {
       refused = (e as Error).message.includes('range reaches the tail of the sequence');
     }
     assert(refused, 'evict: tail range is refused');
+    const invalidRanges: Array<[number, number]> = [
+      [4294967297, 4294967298],
+      [0.5, 1],
+      [Number.NaN, 1],
+      [0, Number.POSITIVE_INFINITY],
+      [1, 1.5],
+    ];
+    for (const [p0, p1] of invalidRanges) {
+      let bad = '';
+      try {
+        native._branchEvict(root.handle, p0, p1);
+      } catch (e) {
+        bad = (e as Error).message;
+      }
+      assert(bad.includes('finite 32-bit integer'), `evict: invalid range ${p0}..${p1} refused (${bad})`);
+    }
+    let badHandle = '';
+    try {
+      native._branchEvict(4294967297, 1, 2);
+    } catch (e) {
+      badHandle = (e as Error).message;
+    }
+    assert(badHandle.includes('32-bit unsigned integer'), `evict: invalid handle refused (${badHandle})`);
+    for (const call of [
+      (h: number) => native._branchRevision(h),
+      (h: number) => native._branchLedger(h),
+    ]) {
+      let badRead = '';
+      try {
+        call(4294967297);
+      } catch (e) {
+        badRead = (e as Error).message;
+      }
+      assert(badRead.includes('32-bit unsigned integer'), `read: invalid handle refused (${badRead})`);
+    }
     const keeper = Branch.create(ctx, 0, { temperature: 0 });
     await keeper.prefill(await ctx.tokenize(" x", false));
     root.pruneSync();
