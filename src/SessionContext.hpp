@@ -315,6 +315,7 @@ private:
   Napi::Value _branchSample(const Napi::CallbackInfo& info);
   Napi::Value _branchAccept(const Napi::CallbackInfo& info);
   Napi::Value _branchGetPosition(const Napi::CallbackInfo& info);
+  Napi::Value _branchMaxPosition(const Napi::CallbackInfo& info);
   Napi::Value _branchGetPerplexity(const Napi::CallbackInfo& info);
   Napi::Value _branchGetLogits(const Napi::CallbackInfo& info);
   Napi::Value _branchLogitsAt(const Napi::CallbackInfo& info);

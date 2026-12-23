@@ -1188,6 +1188,7 @@ Napi::Object SessionContext::Init(Napi::Env env, Napi::Object exports) {
     InstanceMethod("_branchSample", &SessionContext::held<&SessionContext::_branchSample>),
     InstanceMethod("_branchAccept", &SessionContext::held<&SessionContext::_branchAccept>),
     InstanceMethod("_branchGetPosition", &SessionContext::held<&SessionContext::_branchGetPosition>),
+    InstanceMethod("_branchMaxPosition", &SessionContext::held<&SessionContext::_branchMaxPosition>),
     InstanceMethod("_branchGetPerplexity", &SessionContext::held<&SessionContext::_branchGetPerplexity>),
     InstanceMethod("_branchGetLogits", &SessionContext::held<&SessionContext::_branchGetLogits>),
     InstanceMethod("_branchLogitsAt", &SessionContext::held<&SessionContext::_branchLogitsAt>),
@@ -2461,6 +2462,20 @@ Napi::Value SessionContext::_branchGetPosition(const Napi::CallbackInfo& info) {
 
   auto handle = parseBranchHandle(info[0], "branch");
   auto position = lloyal::branch::get_position(handle, _branchStore);
+
+  return Napi::Number::New(env, position);
+}
+
+Napi::Value SessionContext::_branchMaxPosition(const Napi::CallbackInfo& info) {
+  Napi::Env env = info.Env();
+  ensureNotDisposed();
+
+  if (info.Length() < 1) {
+    throw Napi::Error::New(env, "_branchMaxPosition requires (handle)");
+  }
+
+  auto handle = parseBranchHandle(info[0], "branch");
+  auto position = lloyal::branch::get_max_position(handle, _branchStore);
 
   return Napi::Number::New(env, position);
 }
