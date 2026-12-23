@@ -1,6 +1,6 @@
 # Platform Support & Distribution
 
-> **lloyal.node** provides prebuilt binaries for 13 platforms, covering 93% of production deployment scenarios with instant installation.
+> **lloyal.node** provides prebuilt binaries for 12 platforms with instant installation.
 
 ---
 
@@ -10,9 +10,8 @@
 
 lloyal.node ships prebuilt binaries for the following platforms:
 
-**macOS (2 packages)**
+**macOS (1 package)**
 - Apple Silicon (arm64) with Metal GPU acceleration
-- Intel (x64) CPU-only
 
 **Linux x64 (3 packages)**
 - CPU-only
@@ -134,7 +133,6 @@ npm install @lloyal-labs/lloyal.node-win32-x64-vulkan
 No GPU acceleration. Works on all platforms.
 
 ```bash
-npm install @lloyal-labs/lloyal.node-darwin-x64   # macOS Intel
 npm install @lloyal-labs/lloyal.node-linux-x64    # Linux x64
 npm install @lloyal-labs/lloyal.node-win32-x64    # Windows x64
 ```
@@ -267,10 +265,10 @@ git submodule update --remote  # Pull latest
 
 ### CI/CD Pipeline
 
-GitHub Actions builds all 13 platform packages on release:
+GitHub Actions builds all 12 platform packages on release:
 
 **Native runners:**
-- macOS: `macos-15` (arm64), `macos-15-intel` (x64)
+- macOS: `macos-15` (arm64)
 - Linux x64: `ubuntu-22.04`
 - Linux ARM64: `ubuntu-22.04-arm` (native, no emulation)
 - Windows: `windows-2022`
@@ -292,7 +290,7 @@ CUDA packages are verified to link correctly, but runtime testing requires actua
 **Build time:**
 - x64 platforms: ~10-15 minutes per package
 - ARM64 (native): ~10-15 minutes per package
-- Total pipeline: ~2-3 hours for all 13 packages
+- Total pipeline: ~2-3 hours for all 12 packages
 
 ---
 
@@ -325,7 +323,7 @@ git push origin v1.0.0
 **3. CI builds and publishes:**
 
 GitHub Actions automatically:
-- Builds all 13 platform packages
+- Builds all 12 platform packages
 - Publishes to npm registry (`@lloyal-labs/lloyal.node-*`)
 - Publishes main package (`@lloyal-labs/lloyal.node`)
 - Uses `--tag alpha` for prerelease versions (`*-alpha`, `*-beta`, `*-rc`)
@@ -347,9 +345,9 @@ All packages use synchronized versioning. The `scripts/sync-versions.js` script 
 
 | Metric | llama.node | lloyal.node |
 |--------|------------|-------------|
-| Total packages | 14 | 13 |
-| Platform parity | 100% | 93% |
-| x64 coverage | Full | Full |
+| Total packages | 14 | 12 |
+| Platform parity | 100% | 86% |
+| x64 coverage | Full | Linux/Windows (macOS Apple Silicon only) |
 | ARM64 coverage | Full | Full |
 | CUDA version | 12.6 | 12.6 |
 | Vulkan support | Full | Full |

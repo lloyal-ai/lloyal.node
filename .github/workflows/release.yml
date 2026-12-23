@@ -39,10 +39,6 @@ jobs:
             arch: arm64
             gpu: metal
             package: darwin-arm64
-          - os: macos-15-intel
-            arch: x64
-            gpu: cpu
-            package: darwin-x64
 
           # Linux x64
           - os: ubuntu-22.04
@@ -682,7 +678,7 @@ jobs:
       - name: Compile TypeScript (src + tests)
         run: |
           # npm install, NOT npm ci. The lockfile carries version-less stubs
-          # for this version's 13 platform packages (they don't exist on the
+          # for this version's 12 platform packages (they don't exist on the
           # registry until the publish job runs, so lockfile regeneration can
           # only stub them). npm ci validates such stubs AGAINST THE REGISTRY:
           # while the version 404s the stubs pass as unresolvable optionals,

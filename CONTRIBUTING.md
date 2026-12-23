@@ -207,7 +207,7 @@ git push origin v0.2.0
 ```
 
 This triggers the `.github/workflows/release.yml` workflow which:
-1. Builds prebuilt binaries for all 13 platforms
+1. Builds prebuilt binaries for all 12 platforms
 2. Publishes platform packages to npm (`@lloyal-labs/lloyal.node-*`)
 3. Publishes the main package to npm (`lloyal.node`)
 

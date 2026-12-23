@@ -12,7 +12,7 @@ The HDK's packages are backend-agnostic TypeScript: `Branch` and `BranchStore` i
 
 `createContext()` returns the `SessionContext` every HDK primitive drives — forking a branch, batching N branches into one dispatch, prefilling text or image rows into a branch's KV. Underneath it is [liblloyal](https://github.com/lloyal-ai/liblloyal), the header-only C++20 kernel that enables Git-like tree ops for live inference state, on llama.cpp for the model execution.
 
-It ships **prebuilt for 13 platform/GPU targets**. Nothing compiles on install, and the variant matching your hardware is chosen when the process starts — so the same artifact ships to a laptop and a CUDA box.
+It ships **prebuilt for 12 platform/GPU targets**. Nothing compiles on install, and the variant matching your hardware is chosen when the process starts — so the same artifact ships to a laptop and a CUDA box.
 
 The SDK is re-exported, so `import { Branch } from "@lloyal-labs/lloyal.node"` needs no second package; the agent runtime is `@lloyal-labs/lloyal-agents`, imported from itself.
 
@@ -25,7 +25,6 @@ npm install @lloyal-labs/lloyal.node
 | Platform | Arch  | Acceleration        |
 | -------- | ----- | ------------------- |
 | macOS    | arm64 | Metal               |
-| macOS    | x64   | CPU                 |
 | Linux    | x64   | CPU / CUDA / Vulkan |
 | Linux    | arm64 | CPU / CUDA / Vulkan |
 | Windows  | x64   | CPU / CUDA / Vulkan |
@@ -224,7 +223,7 @@ The companion runtime is its own archive — `cudart`, `cublas`, `cublasLt`, `nv
 
 Then download → verify (sha256 plus the platform signature on the manifest) → extract → cache. A present-but-invalid cache **throws** rather than falling through to npm, which is why it sits above the variant lookup in the table above.
 
-> **Two channels, not one.** The 13 prebuilt npm packages cover macOS, Linux **and Windows** — `win32-x64-cuda` is one of them, so Windows CUDA ships that way and needs nothing from this section.
+> **Two channels, not one.** The 12 prebuilt npm packages cover macOS, Linux **and Windows** — `win32-x64-cuda` is one of them, so Windows CUDA ships that way and needs nothing from this section.
 >
 > The backend pack is a separate, opt-in channel published only for **linux-x64**. `platformTag()` returns `null` anywhere else, so a pack is never even looked for, and `LLOYAL_BACKEND_DL=1` refuses to build one. linux-arm64 is the named follow-on.
 
