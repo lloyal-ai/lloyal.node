@@ -38,6 +38,22 @@ if (pkg.optionalDependencies) {
   // Write updated package.json
   fs.writeFileSync(PKG_JSON_PATH, JSON.stringify(pkg, null, 2) + '\n');
   console.log('\n✅ package.json updated');
+
+  // The lockfile root repeats the optionalDependencies table; derive it from package.json here too.
+  const LOCK_PATH = path.join(ROOT, 'package-lock.json');
+  if (fs.existsSync(LOCK_PATH)) {
+    const lock = JSON.parse(fs.readFileSync(LOCK_PATH, 'utf8'));
+    const root = lock.packages && lock.packages[''];
+    if (root && root.optionalDependencies) {
+      for (const dep of Object.keys(pkg.optionalDependencies)) {
+        if (dep in root.optionalDependencies) root.optionalDependencies[dep] = version;
+      }
+      lock.version = version;
+      root.version = version;
+      fs.writeFileSync(LOCK_PATH, JSON.stringify(lock, null, 2) + '\n');
+      console.log('\n✅ package-lock.json updated');
+    }
+  }
 } else {
   console.log('\n⚠️  No optionalDependencies found in package.json');
 }
