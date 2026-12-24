@@ -8,17 +8,23 @@
 
 const fs = require('fs');
 const path = require('path');
+const { validate } = require('./version-contract');
+const { nativeVersionOf } = require('../native-version');
 
 const ROOT = path.join(__dirname, '..');
 const PKG_JSON_PATH = path.join(ROOT, 'package.json');
+const wrapperOnly = process.argv.includes('--wrapper-only');
 
 console.log('[sync-versions] Synchronizing package versions...\n');
 
 // Read main package.json
-const pkg = JSON.parse(fs.readFileSync(PKG_JSON_PATH, 'utf8'));
+let pkg = JSON.parse(fs.readFileSync(PKG_JSON_PATH, 'utf8'));
 const version = pkg.version;
+if (!wrapperOnly) pkg.nativeVersion = version;
+const nativeVersion = nativeVersionOf(pkg);
 
-console.log(`Main package version: ${version}`);
+console.log(`Wrapper package version: ${version}`);
+console.log(`Native package version: ${nativeVersion}`);
 
 // Update optionalDependencies
 if (pkg.optionalDependencies) {
@@ -26,14 +32,15 @@ if (pkg.optionalDependencies) {
 
   Object.keys(pkg.optionalDependencies).forEach(dep => {
     const oldVersion = pkg.optionalDependencies[dep];
-    pkg.optionalDependencies[dep] = version;
+    pkg.optionalDependencies[dep] = nativeVersion;
 
-    if (oldVersion !== version) {
-      console.log(`  ${dep}: ${oldVersion} → ${version}`);
+    if (oldVersion !== nativeVersion) {
+      console.log(`  ${dep}: ${oldVersion} → ${nativeVersion}`);
     } else {
-      console.log(`  ${dep}: ${version} (unchanged)`);
+      console.log(`  ${dep}: ${nativeVersion} (unchanged)`);
     }
   });
+  validate(pkg, wrapperOnly ? 'metadata' : 'native');
 
   // Write updated package.json
   fs.writeFileSync(PKG_JSON_PATH, JSON.stringify(pkg, null, 2) + '\n');
@@ -46,7 +53,7 @@ if (pkg.optionalDependencies) {
     const root = lock.packages && lock.packages[''];
     if (root && root.optionalDependencies) {
       for (const dep of Object.keys(pkg.optionalDependencies)) {
-        if (dep in root.optionalDependencies) root.optionalDependencies[dep] = version;
+        if (dep in root.optionalDependencies) root.optionalDependencies[dep] = nativeVersion;
       }
       lock.version = version;
       root.version = version;
@@ -58,10 +65,10 @@ if (pkg.optionalDependencies) {
   console.log('\n⚠️  No optionalDependencies found in package.json');
 }
 
-// Update any existing platform packages in packages/ directory
+// Update any existing platform packages in packages/ directory (full native release only).
 const PACKAGES_DIR = path.join(ROOT, 'packages');
 
-if (fs.existsSync(PACKAGES_DIR)) {
+if (!wrapperOnly && fs.existsSync(PACKAGES_DIR)) {
   const dirs = fs.readdirSync(PACKAGES_DIR).filter(f => {
     const stat = fs.statSync(path.join(PACKAGES_DIR, f));
     return stat.isDirectory() && f !== 'template';

@@ -1,6 +1,7 @@
 {
   "name": "@lloyal-labs/lloyal.node",
   "version": "4.4.0",
+  "nativeVersion": "4.4.0",
   "description": "The Node runtime for the HDK — built on liblloyal and llama.cpp",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -93,6 +94,7 @@
   "files": [
     "dist/",
     "scripts/",
+    "native-version.js",
     "LICENSE",
     "NOTICE",
     "LICENSE-FAQ.md"

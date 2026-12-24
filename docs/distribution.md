@@ -300,6 +300,8 @@ CUDA packages are verified to link correctly, but runtime testing requires actua
 
 **1. Release preparation:**
 
+For a full native release:
+
 ```bash
 # Update submodules to desired versions
 git submodule update --remote
@@ -312,6 +314,20 @@ git add .
 git commit -m "chore: prepare v1.0.0 release"
 git push
 ```
+
+For a wrapper-only (metadata) release against existing native platform packages:
+
+```bash
+# Bump only the main package version; keep nativeVersion pinned
+npm version 4.5.0 --ignore-scripts --no-git-tag-version
+node scripts/sync-versions.js --wrapper-only
+
+git add package.json package-lock.json
+git commit -m "chore: prepare wrapper-only v4.5.0 release"
+git push
+```
+
+Then manually dispatch the Release workflow with `metadata_only: true` and `skip_publish: false`. The tag path always runs the full native release.
 
 **2. Tag and trigger release:**
 
@@ -337,7 +353,7 @@ npm info @lloyal-labs/lloyal.node-linux-x64-cuda
 
 ### Version Management
 
-All packages use synchronized versioning. The `scripts/sync-versions.js` script updates all platform package versions to match the main package.
+`package.json` has two version owners: `version` for the wrapper and `nativeVersion` for the platform packages and backend-pack channel. A full native release sets both to the same version; a wrapper-only release keeps `nativeVersion` pinned and publishes only the main package.
 
 ---
 

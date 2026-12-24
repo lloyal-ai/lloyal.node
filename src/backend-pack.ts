@@ -9,7 +9,7 @@
  * file is delivery only.
  *
  * Cache: `$XDG_CACHE_HOME|~/.cache/lloyal/backends/<version>-<platform>-<arch>/`
- * — keyed by lloyal.node version so N harnesses on one box share ONE pack.
+ * — keyed by the native release version so N harnesses on one box share ONE pack.
  * The cache can only exist through explicit consent (a harness prompt) or
  * explicit provisioning (deploy), so `loadBinary` auto-preferring it is
  * honoring a prior decision. A present-but-invalid cache (no completion
@@ -42,10 +42,14 @@ const MARKER_FILE = '.lloyal-pack.json';
 /** The one platform the channel currently publishes; arm64 is a named follow-on. */
 export type BackendPackPlatform = 'linux-x64-dl';
 
-function packageVersion(): string {
-  // dist/backend-pack.js → ../package.json (CJS build).
+function nativeVersion(): string {
+  // dist/backend-pack.js → ../package.json (CJS build). Wrapper-only releases pin
+  // optionalDependencies to the last native build; backend packs follow that
+  // native release, not the wrapper's own version.
   // eslint-disable-next-line @typescript-eslint/no-var-requires
-  return (require('../package.json') as { version: string }).version;
+  const pkg = require('../package.json') as { version: string; nativeVersion?: string };
+  const { nativeVersionOf } = require('../native-version.js') as { nativeVersionOf(p: typeof pkg): string };
+  return nativeVersionOf(pkg);
 }
 
 function platformTag(): BackendPackPlatform | null {
@@ -53,7 +57,7 @@ function platformTag(): BackendPackPlatform | null {
 }
 
 /** `~/.cache/lloyal/backends/<version>-<platform>-<arch>/` (sibling of the models cache). */
-export function backendPackCacheDir(version = packageVersion()): string {
+export function backendPackCacheDir(version = nativeVersion()): string {
   const cacheRoot =
     process.env.XDG_CACHE_HOME || path.join(os.homedir(), '.cache');
   return path.join(cacheRoot, 'lloyal', 'backends', `${version}-${process.platform}-${process.arch}`);
@@ -64,7 +68,7 @@ export function backendPackCacheDir(version = packageVersion()): string {
  * COMPLETED pack for this lloyal.node version exists, else null. Cheap by
  * design (one stat + one small JSON read) — runs on every process boot.
  */
-export function resolveBackendPackDirSync(version = packageVersion()): string | null {
+export function resolveBackendPackDirSync(version = nativeVersion()): string | null {
   const dir = backendPackCacheDir(version);
   const marker = path.join(dir, MARKER_FILE);
   if (!fs.existsSync(marker)) return null;
@@ -262,7 +266,7 @@ export async function probeBackendPack(opts?: {
   manifest?: BackendPackManifest;
 }): Promise<BackendPackProbe> {
   const run = opts?.run ?? defaultRunner;
-  const version = opts?.version ?? packageVersion();
+  const version = opts?.version ?? nativeVersion();
   const reasons: string[] = [];
 
   const platform = platformTag();
@@ -386,7 +390,7 @@ export interface EnsureBackendPackOpts {
  * `loadBinary` and re-acquirable.
  */
 export async function ensureBackendPack(opts: EnsureBackendPackOpts = {}): Promise<string> {
-  const version = opts.version ?? packageVersion();
+  const version = opts.version ?? nativeVersion();
   const platform = platformTag();
   if (!platform && !opts.pinned) {
     throw new Error(`[lloyal.node] No backend pack is published for ${process.platform}-${process.arch}.`);

@@ -113,7 +113,7 @@ const mainPackageJson = require(path.join(ROOT, 'package.json'));
 //   require('@lloyal-labs/lloyal.node-linux-x64') → bin/lloyal.node
 const pkgJson = {
   name: `@lloyal-labs/lloyal.node-${packageName}`,
-  version: mainPackageJson.version,
+  version: require('../native-version').nativeVersionOf(mainPackageJson),
   description: `Lloyal native binary for ${packageName}`,
   main: 'bin/lloyal.node',
   os: [osName],

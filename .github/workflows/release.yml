@@ -10,6 +10,10 @@ on:
         description: 'Skip npm publish (for testing)'
         type: boolean
         default: true
+      metadata_only:
+        description: 'Publish only the JS/TS wrapper against already-published native platform packages'
+        type: boolean
+        default: false
       skip_gpu:
         description: 'Skip GPU tests (alpha cuts — CPU/Metal matrix still gates)'
         type: boolean
@@ -26,9 +30,43 @@ on:
         default: ''
 
 jobs:
+  plan:
+    name: Plan release
+    runs-on: ubuntu-latest
+    outputs:
+      native: ${{ steps.mode.outputs.native }}
+      metadata: ${{ steps.mode.outputs.metadata }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install dependencies
+        run: npm install --ignore-scripts
+
+      - name: Choose release mode
+        id: mode
+        shell: bash
+        run: |
+          if [ "${{ inputs.metadata_only }}" = "true" ]; then
+            mode=metadata
+            echo "native=false" >> "$GITHUB_OUTPUT"
+            echo "metadata=true" >> "$GITHUB_OUTPUT"
+          else
+            mode=native
+            echo "native=true" >> "$GITHUB_OUTPUT"
+            echo "metadata=false" >> "$GITHUB_OUTPUT"
+          fi
+          node scripts/version-contract.js "$mode"
+
   build-and-test:
     name: Build & Test ${{ matrix.package }}
-    if: inputs.dl_source_run_id == ''
+    needs: plan
+    if: needs.plan.outputs.native == 'true' && inputs.dl_source_run_id == ''
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -336,8 +374,8 @@ jobs:
   # GPU Integration Tests (reusable workflow)
   gpu-tests:
     name: GPU Tests
-    needs: build-and-test
-    if: github.event_name == 'push' || inputs.skip_gpu != true
+    needs: [plan, build-and-test]
+    if: needs.plan.outputs.native == 'true' && (github.event_name == 'push' || inputs.skip_gpu != true)
     uses: ./.github/workflows/gpu-test.yml
     secrets: inherit
     permissions:
@@ -351,6 +389,7 @@ jobs:
   # the CI service token being configured, so this job degrades to a pure
   # build+gates check until the binaries channel is live.
   build-dl-flavor:
+    needs: plan
     name: Build BACKEND_DL flavor (linux-x64-dl)
     # ubuntu-22.04 is deliberate, not inertia:
     # (a) glibc floor — a prebuilt's minimum glibc is set by the BUILD
@@ -366,7 +405,7 @@ jobs:
     #     ubuntu-24.04 runners building inside an ubuntu:22.04 container,
     #     so the glibc floor survives the runner-image move.
     runs-on: ubuntu-22.04
-    if: inputs.dl_source_run_id == ''
+    if: needs.plan.outputs.native == 'true' && inputs.dl_source_run_id == ''
     outputs:
       uploaded: ${{ steps.upload.outputs.uploaded }}
       version: ${{ steps.pack.outputs.version }}
@@ -468,7 +507,7 @@ jobs:
         id: pack
         run: |
           node scripts/create-dl-pack.js
-          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+          echo "version=$(node -p "require('./native-version').nativeVersionOf(require('./package.json'))")" >> "$GITHUB_OUTPUT"
           echo "archive_sha256=$(node -p "require('./packs/manifest.json').archive.sha256")" >> "$GITHUB_OUTPUT"
           echo "runtime_sha256=$(node -p "require('./packs/manifest.json').runtimeArchive.sha256")" >> "$GITHUB_OUTPUT"
 
@@ -532,7 +571,7 @@ jobs:
             echo "::error::partial binaries-channel config — exactly one of CF_ACCESS_CLIENT_ID / CF_ACCESS_CLIENT_SECRET is set; set both (activate) or neither (skip)"
             exit 1
           fi
-          VERSION=$(node -p "require('./package.json').version")
+          VERSION=$(node -p "require('./native-version').nativeVersionOf(require('./package.json'))")
           presign_and_put () {
             local file="$1"
             local key="v1/binaries/lloyal.node/${VERSION}/$(basename "$file")"
@@ -582,8 +621,9 @@ jobs:
   # manifest artifact carries the file names and hashes; the URLs derive from
   # the version, which must be the version this checkout declares.
   dl-source:
+    needs: plan
     name: DL resume source (archives from an earlier run)
-    if: github.event_name == 'workflow_dispatch' && inputs.dl_source_run_id != ''
+    if: needs.plan.outputs.native == 'true' && github.event_name == 'workflow_dispatch' && inputs.dl_source_run_id != ''
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -607,7 +647,7 @@ jobs:
         id: src
         run: |
           set -o pipefail
-          VERSION=$(node -p "require('./package.json').version")
+          VERSION=$(node -p "require('./native-version').nativeVersionOf(require('./package.json'))")
           M=dl-manifest/manifest.json
           MV=$(jq -r .version "$M")
           test "$MV" = "$VERSION" || { echo "::error::manifest is for $MV but this checkout is $VERSION"; exit 1; }
@@ -637,8 +677,8 @@ jobs:
 
   gpu-tests-dl:
     name: GPU Tests DL (L4, path-2 consumer)
-    needs: [build-dl-flavor, dl-source]
-    if: ${{ !cancelled() && (needs.build-dl-flavor.outputs.uploaded == 'true' || needs.dl-source.result == 'success') }}
+    needs: [plan, build-dl-flavor, dl-source]
+    if: ${{ !cancelled() && needs.plan.outputs.native == 'true' && (needs.build-dl-flavor.outputs.uploaded == 'true' || needs.dl-source.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -712,8 +752,8 @@ jobs:
   # red job upstream ⇒ no signed manifest for this version; npm unaffected.
   publish-dl:
     name: Publish DL manifest (signed)
-    needs: [build-dl-flavor, dl-source, gpu-tests-dl]
-    if: ${{ !cancelled() && needs.gpu-tests-dl.result == 'success' && (needs.build-dl-flavor.outputs.uploaded == 'true' || needs.dl-source.result == 'success') }}
+    needs: [plan, build-dl-flavor, dl-source, gpu-tests-dl]
+    if: ${{ !cancelled() && needs.plan.outputs.native == 'true' && needs.gpu-tests-dl.result == 'success' && (needs.build-dl-flavor.outputs.uploaded == 'true' || needs.dl-source.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       # Explicit path: correctness here otherwise rests on two chained
@@ -744,17 +784,60 @@ jobs:
               -H "content-type: application/json" \
               -d @- | jq .
 
+  verify-metadata:
+    name: Verify wrapper-only release
+    needs: plan
+    if: needs.plan.outputs.metadata == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install dependencies
+        run: npm install --ignore-scripts
+
+      - name: Build TypeScript
+        run: npm run build:ts
+
+      - name: Verify wrapper-only manifest and native packages
+        run: node scripts/version-contract.js metadata --check-registry
+
+      - name: Verify packed wrapper resolves native version
+        shell: bash
+        run: |
+          tmp=$(mktemp -d)
+          npm pack --pack-destination "$tmp" >/dev/null
+          mkdir "$tmp/unpacked"
+          tar -xzf "$tmp"/*.tgz -C "$tmp/unpacked"
+          test -f "$tmp/unpacked/package/native-version.js"
+          node -e "const pkg=require('$tmp/unpacked/package/package.json'); const {backendPackCacheDir}=require('$tmp/unpacked/package/dist/backend-pack.js'); const dir=backendPackCacheDir(); if(!dir.includes('/backends/'+pkg.nativeVersion+'-')) throw new Error('cache dir '+dir+' does not use nativeVersion '+pkg.nativeVersion);"
+
+      - name: Run wrapper unit tests
+        run: npm run test:unit
+
   publish:
     name: Publish all packages
-    needs: [build-and-test, gpu-tests]
+    needs: [plan, build-and-test, gpu-tests, verify-metadata]
     runs-on: ubuntu-latest
-    # Publish when the matrix succeeded and GPU tests either succeeded or were
-    # deliberately skipped (alpha cuts) — `success()` alone would treat the
-    # skip as a veto. A GPU FAILURE still blocks.
+    # Publish a full release when the native matrix and GPU tests succeeded (or
+    # GPU tests were deliberately skipped), or publish only the wrapper when
+    # metadata_only passed its verification. Native failures still block.
     if: >-
       !cancelled() &&
-      needs.build-and-test.result == 'success' &&
-      (needs.gpu-tests.result == 'success' || needs.gpu-tests.result == 'skipped') &&
+      (
+        (needs.plan.outputs.native == 'true' &&
+         needs.build-and-test.result == 'success' &&
+         (needs.gpu-tests.result == 'success' || needs.gpu-tests.result == 'skipped')) ||
+        (needs.plan.outputs.metadata == 'true' && needs.verify-metadata.result == 'success')
+      ) &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && !inputs.skip_publish))
     permissions:
       contents: read
@@ -772,6 +855,7 @@ jobs:
 
       # Download all platform package artifacts
       - name: Download all platform packages
+        if: needs.plan.outputs.native == 'true'
         uses: actions/download-artifact@v4
         with:
           path: packages/
@@ -779,6 +863,7 @@ jobs:
           merge-multiple: false
 
       - name: List downloaded packages
+        if: needs.plan.outputs.native == 'true'
         run: |
           echo "Downloaded platform packages:"
           ls -la packages/
@@ -788,9 +873,10 @@ jobs:
 
       # Publish platform packages
       - name: Publish platform packages
+        if: needs.plan.outputs.native == 'true'
         shell: bash
         run: |
-          VERSION=$(node -p "require('./package.json').version")
+          VERSION=$(node -p "require('./native-version').nativeVersionOf(require('./package.json'))")
           echo "Publishing version: $VERSION"
 
           # Determine npm tag based on version
@@ -825,7 +911,12 @@ jobs:
       - name: Build TypeScript
         run: npm run build:ts
 
+      - name: Verify wrapper-only package state
+        if: needs.plan.outputs.metadata == 'true'
+        run: node scripts/version-contract.js metadata
+
       - name: Sync package versions
+        if: needs.plan.outputs.native == 'true'
         run: node scripts/sync-versions.js
 
       - name: Publish main package
