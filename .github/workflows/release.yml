@@ -818,7 +818,7 @@ jobs:
           mkdir "$tmp/unpacked"
           tar -xzf "$tmp"/*.tgz -C "$tmp/unpacked"
           test -f "$tmp/unpacked/package/native-version.js"
-          node -e "require('$tmp/unpacked/package/dist/backend-pack.js')"
+          node -e "const pkg=require('$tmp/unpacked/package/package.json'); const {backendPackCacheDir}=require('$tmp/unpacked/package/dist/backend-pack.js'); const dir=backendPackCacheDir(); if(!dir.includes('/backends/'+pkg.nativeVersion+'-')) throw new Error('cache dir '+dir+' does not use nativeVersion '+pkg.nativeVersion);"
 
       - name: Run wrapper unit tests
         run: npm run test:unit
