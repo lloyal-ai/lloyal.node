@@ -247,7 +247,7 @@ const resolveBinary = (variant?: GpuVariant): NativeBinding => {
     );
   }
 
-  // 0.6. Verified backend-pack cache for THIS lloyal.node version. The
+  // 0.6. Verified backend-pack cache for the pinned native release version. The
   // cache only exists through explicit consent (ensureBackendPack) or
   // explicit provisioning, so preferring it honors a prior decision. A
   // present-but-invalid cache throws inside the resolver; a load failure

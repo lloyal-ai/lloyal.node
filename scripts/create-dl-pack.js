@@ -225,7 +225,7 @@ tarZst(runtimeStage, path.join(PACKS_DIR, runtimeFile), mtimeEpoch);
 
 const manifest = {
   name: 'lloyal.node-backend-pack',
-  version: pkg.version,
+  version: require('../native-version').nativeVersionOf(pkg),
   platform: PLATFORM_TAG,
   llamaCppTag,
   cudaToolkit,
