@@ -946,9 +946,9 @@ static OwnedMedia copyMedia(Napi::Array values, Napi::Value budget) {
  * logits and cell/slack accounting are all the store's, so no KV state
  * crosses into this layer.
  *
- * Returns per-branch {tokensDecoded, positionAdvance}: JS cannot know
+ * Returns per-branch {tokensDecoded, positionAdvance, media}: JS cannot know
  * multimodal token counts (mtmd owns tokenization) and the trace + pressure
- * layers need them.
+ * layers need them; media lists landed {input,p0,p1} spans per input.
  */
 
 class StorePrefillMultimodalWorker : public ContextWorker {
@@ -956,6 +956,7 @@ public:
   struct BranchResult {
     int64_t tokensDecoded = 0;
     int64_t positionAdvance = 0;
+    std::vector<lloyal::branch::MediaSpan> media;
     /** Empty when this entry landed. Non-empty ⇒ the entry FAILED — either
      *  before its decode ran (bitmap decode, marker/bitmap mismatch: the
      *  branch is untouched) or inside decode_segments. `rc` and `partial`
@@ -1004,10 +1005,10 @@ public:
             _mtmd, _prompts[i], inputs,
             std::span<const llama_token>(_sepStorage[i]), _nEmbdInp, _media[i].limits);
         const auto r = _store.decode_segments(_handles[i], source);
-        _results[i] = { r.cells, static_cast<int64_t>(r.advance), "" };
+        _results[i] = { r.cells, static_cast<int64_t>(r.advance), std::move(r.media), "" };
       } catch (const std::exception& e) {
         const auto* de = dynamic_cast<const lloyal::decode::DecodeError*>(&e);
-        _results[i] = { 0, 0, e.what(), de ? de->rc : 0, de ? de->partial : false };
+        _results[i] = { 0, 0, {}, e.what(), de ? de->rc : 0, de ? de->partial : false };
       }
     }
   }
@@ -1019,6 +1020,16 @@ public:
       Napi::Object r = Napi::Object::New(env);
       r.Set("tokensDecoded", Napi::Number::New(env, static_cast<double>(_results[i].tokensDecoded)));
       r.Set("positionAdvance", Napi::Number::New(env, static_cast<double>(_results[i].positionAdvance)));
+      Napi::Array media = Napi::Array::New(env, _results[i].media.size());
+      for (size_t j = 0; j < _results[i].media.size(); ++j) {
+        const auto& span = _results[i].media[j];
+        Napi::Object m = Napi::Object::New(env);
+        m.Set("input", Napi::Number::New(env, span.input));
+        m.Set("p0", Napi::Number::New(env, static_cast<double>(span.p0)));
+        m.Set("p1", Napi::Number::New(env, static_cast<double>(span.p1)));
+        media.Set(static_cast<uint32_t>(j), m);
+      }
+      r.Set("media", media);
       if (!_results[i].error.empty()) {
         r.Set("error", Napi::String::New(env, _results[i].error));
         if (_results[i].rc != 0) {
