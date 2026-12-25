@@ -359,7 +359,8 @@ private:
    *        inputs: (Buffer | {kind: 'image'|'audio', bytes}
    *                 | {kind: 'video', frames, timestampsMs, timestampIntervalMs?, notes?})[][],
    *        audioLimits?: {maxBytes, maxSamples}[])
-   * Returns: Promise<{tokensDecoded, positionAdvance, error?, rc?, partial?}[]>
+   * Returns: Promise<{tokensDecoded, positionAdvance, media, error?, rc?, partial?}[]>;
+   *   media is [{input, p0, p1}] where input indexes that branch's inputs and p0/p1 are the landed branch positions.
    *   — per-entry outcomes; a failed entry carries `error`, and when the
    *   failure came from llama_decode, its `rc` and `partial` (see DecodeError).
    */
