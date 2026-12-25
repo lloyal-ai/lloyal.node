@@ -1325,6 +1325,15 @@ type NativeBranchSurface = {
   _branchLedger(handle: number): Array<{ kind: 'media' | 'evicted'; p0: number; p1: number; runs: Array<{ position: number; cells: number }> }>;
 };
 
+type NativeMultimodalResult = {
+  tokensDecoded: number;
+  positionAdvance: number;
+  media: Array<{ input: number; p0: number; p1: number }>;
+  error?: string;
+  rc?: number;
+  partial?: boolean;
+};
+
 async function testFastForward(): Promise<void> {
   console.log('\n--- Fast-forward ---');
 
@@ -2918,10 +2927,7 @@ async function testMultimodal(): Promise<void> {
   const mm = ctx as unknown as NativeBranchSurface & {
     _storePrefillMultimodal(
       handles: number[], seps: number[][], prompts: string[], bitmaps: Buffer[][],
-    ): Promise<Array<{
-      tokensDecoded: number; positionAdvance: number;
-      error?: string; rc?: number; partial?: boolean;
-    }>>;
+    ): Promise<NativeMultimodalResult[]>;
     _cellsMultimodal(sep: number[], prompt: string, bitmaps: Buffer[]): Promise<number>;
     _storePrefill(handles: number[], tokenArrays: number[][]): Promise<void>;
     _storeKvPressure(): { cellsUsed: number };
@@ -2998,9 +3004,14 @@ async function testMultimodal(): Promise<void> {
     // M-RoPE carries explicit runs at the base position; plain positions use
     // one cell per position and leave runs empty. Evicting that exact span on
     // the typed branch must charge exactly the recorded media cells.
+    assert(res[0].media?.length === 1 && res[0].media[0].input === 0,
+      `media result attributes the one image to input 0 (${JSON.stringify(res[0].media)})`);
     const typedLedger = mm._branchLedger(typedBranch.handle);
     const mediaRecords = typedLedger.filter((r) => r.kind === 'media');
     assert(mediaRecords.length === 1, `ledger: one media record for one image (got ${mediaRecords.length})`);
+    assert(typedRes.media?.length === 1 && typedRes.media[0].input === 0
+      && typedRes.media[0].p0 === mediaRecords[0].p0 && typedRes.media[0].p1 === mediaRecords[0].p1,
+      `media result matches the landed ledger span (${JSON.stringify(typedRes.media)} vs ${JSON.stringify(mediaRecords[0])})`);
     const media = mediaRecords[0];
     assert(media.p1 > media.p0, `ledger: media span ${media.p0}..${media.p1}`);
     let mediaCells = 0;
@@ -3130,6 +3141,8 @@ async function testMultimodal(): Promise<void> {
         mismatchErr = r[0].error ?? '';
         assert(r[0].tokensDecoded === 0,
           'a refused entry decodes nothing (its branch is untouched)');
+        assert(Array.isArray(r[0].media) && r[0].media.length === 0,
+          'a refused entry reports an empty media span list');
       } finally { await b.prune(); }
     }
     assert(/marker count/i.test(mismatchErr),
@@ -3145,6 +3158,12 @@ async function testMultimodal(): Promise<void> {
       [frames.handle], [[]], [framesPrompt], [[IMG, IMG, IMG]]);
     assert(fRes[0].tokensDecoded > 0 && fRes[0].positionAdvance > 0,
       `three still images prefill decoded ${fRes[0].tokensDecoded} tokens (${fRes[0].positionAdvance} positions)`);
+    assert(fRes[0].media?.length === 3 && fRes[0].media.map((m) => m.input).join(',') === '0,1,2',
+      `three still images report per-input media attribution (${JSON.stringify(fRes[0].media)})`);
+    const frameLedger = mm._branchLedger(frames.handle).filter((r) => r.kind === 'media');
+    assert(frameLedger.length === 3 && frameLedger.every((r, i) =>
+      fRes[0].media[i].p0 === r.p0 && fRes[0].media[i].p1 === r.p1),
+      'three still image media spans match their ledger records');
     const stillCells = await mm._cellsMultimodal([], `${MEDIA_MARKER}`, [IMG]);
     const threeCells = await mm._cellsMultimodal([], `${MEDIA_MARKER}${MEDIA_MARKER}${MEDIA_MARKER}`, [IMG, IMG, IMG]);
     assert(threeCells === 3 * stillCells, `still images never fuse: ${threeCells} == 3 × ${stillCells}`);
@@ -3161,6 +3180,24 @@ async function testMultimodal(): Promise<void> {
       assert(/red/i.test(ftext), `answer grounded across the photos: "${ftext.trim()}"`);
     }
     await frames.prune();
+
+    // Media spans are absolute on a branch that already has a text prefix.
+    {
+      const prefixed = Branch.create(ctx, 0, { temperature: 0 });
+      try {
+        await mm._storePrefill([prefixed.handle], [[1, 2]]);
+        const prefix = prefixed.position;
+        const prompt = `Prefix ${MEDIA_MARKER} middle ${MEDIA_MARKER}`;
+        const [r] = await mm._storePrefillMultimodal([prefixed.handle], [[]], [prompt], [[IMG, IMG]]);
+        assert(r.error === undefined && r.media?.length === 2 && r.media.map((m) => m.input).join(',') === '0,1',
+          `prefixed branch reports both input spans (${JSON.stringify(r.media)})`);
+        assert(r.media.every((m) => m.p0 >= prefix && m.p1 > m.p0),
+          `prefixed branch media spans are absolute past prefix ${prefix} (${JSON.stringify(r.media)})`);
+        const ledger = mm._branchLedger(prefixed.handle).filter((x) => x.kind === 'media');
+        assert(ledger.length === 2 && ledger.every((x, i) => r.media[i].p0 === x.p0 && r.media[i].p1 === x.p1),
+          'prefixed branch media spans match their ledger records');
+      } finally { await prefixed.prune(); }
+    }
 
     // Assertion 8b — a video is ONE typed input: its sampled frames, their
     // times and the timestamp interval. liblloyal lays them out as llama.cpp's
@@ -3432,7 +3469,7 @@ async function testImageDecodeFailure(): Promise<void> {
     try {
       const mm = ctx as unknown as {
         _storePrefillMultimodal(handles: number[], seps: number[][], prompts: string[], bitmaps: Buffer[][]):
-          Promise<Array<{ tokensDecoded: number; positionAdvance: number; error?: string; rc?: number; partial?: boolean }>>;
+          Promise<Array<Pick<NativeMultimodalResult, 'tokensDecoded' | 'positionAdvance' | 'error' | 'rc' | 'partial'>>>;
         _cellsMultimodal(sep: number[], prompt: string, bitmaps: Buffer[]): Promise<number>;
       };
       const IMG: Buffer = fs.readFileSync(bigImage);
